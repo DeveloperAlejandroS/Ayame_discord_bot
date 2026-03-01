@@ -1,0 +1,226 @@
+'use strict';
+
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+
+// ── Colors ────────────────────────────────────────────────────────────────────
+
+const COLORS = {
+  epic:     0x2b2d31, // Epic dark
+  steam:    0x1b2838, // Steam dark blue
+  free:     0x57f287, // green
+  deals:    0xfee75c, // yellow
+  error:    0xed4245,
+};
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+function safeThumb(url) {
+  if (!url || typeof url !== 'string') return null;
+  if (url === 'NA' || !url.startsWith('http')) return null;
+  return url;
+}
+
+function formatPrice(price) {
+  if (!price || price === 0) return '**FREE**';
+  return `$${(price / 100).toFixed(2)}`;
+}
+
+function discountBar(pct) {
+  const filled = Math.round(pct / 10);
+  return `${'█'.repeat(filled)}${'░'.repeat(10 - filled)} ${pct}% off`;
+}
+
+// ── Epic Games Free ───────────────────────────────────────────────────────────
+
+async function fetchEpicFreeGames() {
+  const url = 'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US';
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Epic API error: ${res.status}`);
+  const data = await res.json();
+
+  const elements = data?.data?.Catalog?.searchStore?.elements ?? [];
+
+  const now  = [];
+  const next = [];
+
+  for (const game of elements) {
+    const promos = game.promotions;
+    if (!promos) continue;
+
+    const title     = game.title;
+    const slug      = game.catalogNs?.mappings?.[0]?.pageSlug ?? game.productSlug ?? '';
+    const storeUrl  = slug ? `https://store.epicgames.com/en-US/p/${slug}` : 'https://store.epicgames.com/en-US/free-games';
+    const thumb     = safeThumb(game.keyImages?.find(i => i.type === 'OfferImageWide')?.url ?? game.keyImages?.[0]?.url);
+    const origPrice = game.price?.totalPrice?.fmtPrice?.originalPrice ?? 'Unknown';
+
+    // Currently free
+    const currentOffers = promos.promotionalOffers?.[0]?.promotionalOffers ?? [];
+    if (currentOffers.some(o => o.discountSetting?.discountPercentage === 0)) {
+      const end = currentOffers[0]?.endDate ? new Date(currentOffers[0].endDate).toLocaleDateString() : '?';
+      now.push({ title, storeUrl, thumb, origPrice, end });
+    }
+
+    // Upcoming free
+    const upcomingOffers = promos.upcomingPromotionalOffers?.[0]?.promotionalOffers ?? [];
+    if (upcomingOffers.some(o => o.discountSetting?.discountPercentage === 0)) {
+      const start = upcomingOffers[0]?.startDate ? new Date(upcomingOffers[0].startDate).toLocaleDateString() : '?';
+      next.push({ title, storeUrl, thumb, origPrice, start });
+    }
+  }
+
+  return { now, next };
+}
+
+// ── CheapShark Free + Deals ───────────────────────────────────────────────────
+
+async function fetchCheapSharkFree() {
+  // storeID 1 = Steam, 25 = Epic, 11 = Humble, 6 = GOG
+  const res = await fetch('https://www.cheapshark.com/api/1.0/deals?upperPrice=0&pageSize=10&sortBy=recent');
+  if (!res.ok) throw new Error(`CheapShark API error: ${res.status}`);
+  return await res.json();
+}
+
+async function fetchCheapSharkDeals() {
+  const res = await fetch('https://www.cheapshark.com/api/1.0/deals?pageSize=10&sortBy=savings&desc=1&lowerPrice=1');
+  if (!res.ok) throw new Error(`CheapShark API error: ${res.status}`);
+  return await res.json();
+}
+
+const STORE_NAMES = {
+  '1': 'Steam', '2': 'GamersGate', '3': 'GreenManGaming',
+  '6': 'GOG', '7': 'Origin', '8': 'Uplay', '11': 'Humble',
+  '13': 'ImperialGames', '14': 'WinGameStore', '25': 'Epic',
+  '27': 'IndieGala', '28': 'Fanatical',
+};
+
+// ── !freegames command ────────────────────────────────────────────────────────
+
+async function handleFreeGames(message) {
+  const loading = await message.reply({
+    embeds: [new EmbedBuilder().setColor(COLORS.free).setDescription('🔍 Fetching free games... 🎮')],
+  });
+
+  try {
+    const [epic, cheapSharkFree] = await Promise.all([
+      fetchEpicFreeGames(),
+      fetchCheapSharkFree(),
+    ]);
+
+    const embeds = [];
+
+    // ── Epic Now Free ──────────────────────────────────────────────────────────
+    if (epic.now.length > 0) {
+      const e = new EmbedBuilder()
+        .setColor(COLORS.epic)
+        .setAuthor({ name: '🎮 Epic Games — Free Right Now' })
+        .setFooter({ text: 'Claim on the Epic Games Store!' });
+
+      for (const g of epic.now) {
+        e.addFields({
+          name: `🆓 ${g.title}`,
+          value: `~~${g.origPrice}~~ → **FREE**\n🔗 [Claim here](${g.storeUrl})\n📅 Until: \`${g.end}\``,
+          inline: false,
+        });
+        if (g.thumb) e.setThumbnail(g.thumb);
+      }
+      embeds.push(e);
+    }
+
+    // ── Epic Next Free ─────────────────────────────────────────────────────────
+    if (epic.next.length > 0) {
+      const e = new EmbedBuilder()
+        .setColor(COLORS.epic)
+        .setAuthor({ name: '⏳ Epic Games — Coming Free Soon' });
+
+      for (const g of epic.next) {
+        e.addFields({
+          name: `🔜 ${g.title}`,
+          value: `~~${g.origPrice}~~ → **FREE soon**\n📅 From: \`${g.start}\``,
+          inline: false,
+        });
+      }
+      embeds.push(e);
+    }
+
+    // ── CheapShark Free ────────────────────────────────────────────────────────
+    if (cheapSharkFree.length > 0) {
+      const lines = cheapSharkFree.slice(0, 8).map(d => {
+        const store = STORE_NAMES[d.storeID] ?? `Store #${d.storeID}`;
+        const link  = `https://www.cheapshark.com/redirect?dealID=${d.dealID}`;
+        return `🆓 **[${d.title}](${link})** — ${store} ~~$${parseFloat(d.normalPrice).toFixed(2)}~~ → **FREE**`;
+      });
+
+      embeds.push(
+        new EmbedBuilder()
+          .setColor(COLORS.steam)
+          .setAuthor({ name: '🛒 Steam & More — Free Right Now' })
+          .setDescription(lines.join('\n'))
+          .setFooter({ text: 'Via CheapShark • Prices may vary by region' })
+      );
+    }
+
+    if (embeds.length === 0) {
+      return loading.edit({
+        embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('No free games found right now~ 😢 Check back later!')],
+      });
+    }
+
+    await loading.edit({ embeds, components: [] });
+
+  } catch (err) {
+    console.error('[freegames]', err.message);
+    loading.edit({
+      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch free games right now~ 🥺 Try again later!')],
+    });
+  }
+}
+
+// ── !deals command ────────────────────────────────────────────────────────────
+
+async function handleDeals(message) {
+  const loading = await message.reply({
+    embeds: [new EmbedBuilder().setColor(COLORS.deals).setDescription('🔍 Fetching best deals... 💰')],
+  });
+
+  try {
+    const deals = await fetchCheapSharkDeals();
+
+    if (!deals.length) {
+      return loading.edit({
+        embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('No deals found right now~ 😢')],
+      });
+    }
+
+    // Sort by savings descending, take top 10
+    const top = deals
+      .sort((a, b) => parseFloat(b.savings) - parseFloat(a.savings))
+      .slice(0, 10);
+
+    const lines = top.map((d, i) => {
+      const store    = STORE_NAMES[d.storeID] ?? `Store #${d.storeID}`;
+      const pct      = Math.round(parseFloat(d.savings));
+      const link     = `https://www.cheapshark.com/redirect?dealID=${d.dealID}`;
+      const original = `$${parseFloat(d.normalPrice).toFixed(2)}`;
+      const sale     = `$${parseFloat(d.salePrice).toFixed(2)}`;
+      const bar      = discountBar(pct);
+      return `**${i + 1}. [${d.title}](${link})**\n${store} — ~~${original}~~ → **${sale}**\n\`${bar}\``;
+    });
+
+    const embed = new EmbedBuilder()
+      .setColor(COLORS.deals)
+      .setAuthor({ name: '🔥 Top 10 Deals Right Now' })
+      .setDescription(lines.join('\n\n'))
+      .setFooter({ text: 'Via CheapShark • Sorted by discount % • Prices may vary by region' })
+      .setTimestamp();
+
+    await loading.edit({ embeds: [embed] });
+
+  } catch (err) {
+    console.error('[deals]', err.message);
+    loading.edit({
+      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch deals right now~ 🥺 Try again later!')],
+    });
+  }
+}
+
+module.exports = { handleFreeGames, handleDeals };

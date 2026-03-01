@@ -1,0 +1,209 @@
+'use strict';
+
+const {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  StringSelectMenuBuilder,
+} = require('discord.js');
+const { COLORS } = require('./personality');
+
+// ── Thumbnail guard ───────────────────────────────────────────────────────────
+
+function safeThumb(val) {
+  if (!val || typeof val !== 'string') return null;
+  if (val === 'NA' || val.trim() === '') return null;
+  return val.startsWith('http') ? val : null;
+}
+
+// ── Progress bar ──────────────────────────────────────────────────────────────
+
+/**
+ * Build a visual progress bar.
+ * Since we don't track elapsed time (no seekbar in Discord audio),
+ * we show an animated "playing" bar instead.
+ * @param {boolean} paused
+ */
+function progressBar(paused = false) {
+  const filled  = paused ? '▬' : '▰';
+  const empty   = '▱';
+  const bar     = filled.repeat(4) + empty.repeat(16);
+  return paused ? `⏸ \`${bar}\`` : `▶ \`${bar}\``;
+}
+
+// ── Now Playing embed ─────────────────────────────────────────────────────────
+
+function nowPlayingEmbed(track, queue) {
+  const thumb = safeThumb(track.thumbnail);
+  const upNext = queue.tracks[0];
+  const looping = queue.looping;
+
+  const e = new EmbedBuilder()
+    .setColor(COLORS.primary)
+    .setAuthor({ name: '🎵 Now Playing' })
+    .setTitle(track.title)
+    .setURL(track.url)
+    .addFields(
+      { name: '⏱ Duration',    value: `\`${track.duration}\``,                       inline: true },
+      { name: '👤 Requested by', value: track.requester ?? 'Unknown',                 inline: true },
+      { name: '🔁 Loop',        value: looping ? '`ON`' : '`OFF`',                   inline: true },
+      { name: '▶ Progress',     value: progressBar(false),                            inline: false },
+      { name: '🎶 Up Next',     value: upNext ? `[${upNext.title}](${upNext.url})` : '*Nothing — add more songs!*', inline: false }
+    )
+    .setFooter({ text: `${queue.tracks.length} song${queue.tracks.length !== 1 ? 's' : ''} in queue` })
+    .setTimestamp();
+
+  if (thumb) e.setThumbnail(thumb);
+
+  return e;
+}
+
+// ── Paused embed ──────────────────────────────────────────────────────────────
+
+function pausedEmbed(track) {
+  const thumb = safeThumb(track.thumbnail);
+  const e = new EmbedBuilder()
+    .setColor(COLORS.warning)
+    .setAuthor({ name: '⏸ Paused' })
+    .setTitle(track.title)
+    .setURL(track.url)
+    .addFields(
+      { name: '⏱ Duration',    value: `\`${track.duration}\``, inline: true },
+      { name: '👤 Requested by', value: track.requester ?? 'Unknown', inline: true },
+      { name: '▶ Progress',    value: progressBar(true), inline: false },
+    )
+    .setFooter({ text: 'Use the ▶ button or !resume to continue' });
+
+  if (thumb) e.setThumbnail(thumb);
+  return e;
+}
+
+// ── Added to queue embed ──────────────────────────────────────────────────────
+
+function addedEmbed(track, position) {
+  const thumb = safeThumb(track.thumbnail);
+  const e = new EmbedBuilder()
+    .setColor(COLORS.success)
+    .setAuthor({ name: '➕ Added to Queue' })
+    .setTitle(track.title)
+    .setURL(track.url)
+    .addFields(
+      { name: '⏱ Duration', value: `\`${track.duration}\``,   inline: true },
+      { name: '📍 Position', value: `\`#${position}\``,        inline: true },
+      { name: '👤 Requested by', value: track.requester ?? 'Unknown', inline: true },
+    );
+
+  if (thumb) e.setThumbnail(thumb);
+  return e;
+}
+
+// ── Playlist embed ────────────────────────────────────────────────────────────
+
+function playlistEmbed(title, firstTrack, total, shuffled) {
+  const thumb = safeThumb(firstTrack.thumbnail);
+  const e = new EmbedBuilder()
+    .setColor(COLORS.playlist)
+    .setAuthor({ name: shuffled ? '🔀 Shuffled Playlist' : '📋 Playlist Loaded' })
+    .setTitle(title)
+    .addFields(
+      { name: '🎵 Now Playing',  value: `[${firstTrack.title}](${firstTrack.url})`, inline: false },
+      { name: '🎶 Total Tracks', value: `~\`${total}\` songs loading in background`, inline: true },
+    )
+    .setFooter({ text: 'Songs are being loaded — keep the queue going!' })
+    .setTimestamp();
+
+  if (thumb) e.setThumbnail(thumb);
+  return e;
+}
+
+// ── Queue embed ───────────────────────────────────────────────────────────────
+
+function queueEmbed(queue) {
+  const current = queue.current;
+  const tracks  = queue.tracks;
+
+  const lines = [];
+  lines.push(`**Now Playing:**\n▶ [${current.title}](${current.url}) \`${current.duration}\``);
+
+  if (tracks.length === 0) {
+    lines.push('\n*Queue is empty — add more songs!* 🌸');
+  } else {
+    lines.push(`\n**Up Next** (${tracks.length} songs):`);
+    tracks.slice(0, 10).forEach((t, i) => {
+      lines.push(`\`${i + 1}.\` [${t.title}](${t.url}) \`${t.duration}\``);
+    });
+    if (tracks.length > 10) lines.push(`\n*...and \`${tracks.length - 10}\` more songs~*`);
+  }
+
+  const e = new EmbedBuilder()
+    .setColor(COLORS.primary)
+    .setAuthor({ name: '📋 Queue' })
+    .setDescription(lines.join('\n'))
+    .setFooter({ text: queue.looping ? '🔁 Looping current track' : `${tracks.length} songs remaining` });
+
+  const thumb = safeThumb(current.thumbnail);
+  if (thumb) e.setThumbnail(thumb);
+
+  return e;
+}
+
+// ── Error embed ───────────────────────────────────────────────────────────────
+
+function errorEmbed(title, description) {
+  return new EmbedBuilder()
+    .setColor(COLORS.error)
+    .setAuthor({ name: '❌ ' + title })
+    .setDescription(description);
+}
+
+// ── Info embed ────────────────────────────────────────────────────────────────
+
+function infoEmbed(title, description, color = 'primary') {
+  return new EmbedBuilder()
+    .setColor(COLORS[color] ?? COLORS.primary)
+    .setAuthor({ name: title })
+    .setDescription(description);
+}
+
+// ── Player buttons ────────────────────────────────────────────────────────────
+
+function playerButtons(paused = false, looping = false) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId('player_pause_resume')
+      .setEmoji(paused ? '▶️' : '⏸️')
+      .setLabel(paused ? 'Resume' : 'Pause')
+      .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId('player_skip')
+      .setEmoji('⏭️')
+      .setLabel('Skip')
+      .setStyle(ButtonStyle.Primary),
+
+    new ButtonBuilder()
+      .setCustomId('player_loop')
+      .setEmoji('🔁')
+      .setLabel(looping ? 'Loop: ON' : 'Loop: OFF')
+      .setStyle(looping ? ButtonStyle.Success : ButtonStyle.Secondary),
+
+    new ButtonBuilder()
+      .setCustomId('player_stop')
+      .setEmoji('⏹️')
+      .setLabel('Stop')
+      .setStyle(ButtonStyle.Danger),
+  );
+}
+
+module.exports = {
+  safeThumb,
+  nowPlayingEmbed,
+  pausedEmbed,
+  addedEmbed,
+  playlistEmbed,
+  queueEmbed,
+  errorEmbed,
+  infoEmbed,
+  playerButtons,
+};
