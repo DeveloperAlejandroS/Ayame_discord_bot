@@ -25,5 +25,5 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Comprobar sintaxis
-        run: node -e "for (const f of require('fs').readdirSync('src')) require('child_process').execFileSync(process.execPath, ['--check', 'src/' + f], { stdio: 'inherit' })"
+        run: node scripts/check-syntax.js
       - run: npm test
