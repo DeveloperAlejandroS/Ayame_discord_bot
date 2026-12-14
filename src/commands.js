@@ -3,7 +3,7 @@
 const { EmbedBuilder, InteractionType }       = require('discord.js');
 const { VoiceConnectionStatus }               = require('@discordjs/voice');
 const MusicQueue                              = require('./MusicQueue');
-const { resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, extractShuffleFlag } = require('./resolver');
+const { resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, extractShuffleFlag, shuffle: shuffleArray } = require('./resolver');
 const { reply, COLORS }                       = require('./personality');
 const {
   nowPlayingEmbed, pausedEmbed, addedEmbed,
@@ -311,6 +311,17 @@ async function loop(message) {
   });
 }
 
+// ── !shuffle ────────────────────────────────────────────────────────────────
+
+function shuffle(message) {
+  const q = getQueue(message.guildId);
+  if (!q?.tracks?.length || q.tracks.length < 2) {
+    return message.reply({ embeds: [errorEmbed('Not Enough Songs', 'I need at least 2 songs in the queue to shuffle~! 🥺')] });
+  }
+  shuffleArray(q.tracks);
+  message.reply({ embeds: [infoEmbed('🔀 Shuffled~!', `Mixed up ${q.tracks.length} songs in the queue~! 💕`, 'success')] });
+}
+
 // ── !np ───────────────────────────────────────────────────────────────────────
 
 function nowPlaying(message) {
@@ -337,6 +348,7 @@ function help(message) {
           { name: '`!resume`',  value: 'Resume playback ▶️' },
           { name: '`!queue`',   value: 'Show the current queue 📋' },
           { name: '`!loop`',    value: 'Toggle song loop 🔁' },
+          { name: '`!shuffle`', value: 'Shuffle the songs in the queue 🔀' },
           { name: '`!np`',      value: 'Show now playing with controls 🎶' },
           { name: '`!freegames`',  value: 'Show free games on Epic & more 🆓' },
           { name: '`!deals`',      value: 'Show top 10 game deals right now 🔥' },
@@ -346,4 +358,4 @@ function help(message) {
   });
 }
 
-module.exports = { play, skip, stop, pause, resume, showQueue, loop, nowPlaying, help, handleButton, getQueue };
+module.exports = { play, skip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help, handleButton, getQueue };

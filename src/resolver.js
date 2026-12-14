@@ -192,4 +192,5 @@ module.exports = {
   isRadioUrl,
   extractShuffleFlag,
   formatDuration,
+  shuffle,
 };
