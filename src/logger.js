@@ -60,7 +60,7 @@ class Logger extends EventEmitter {
       const now = this.now();
       const day = localDay(now);
       if (day !== this._day) this._rotate(day);
-      const stamp = now.toISOString();
+      const stamp = localStamp(now);
       const lines = text.split(/\r?\n/).map(l => `${stamp} ${level.toUpperCase().padEnd(5)} ${l}`);
       this._stream.write(lines.join('\n') + '\n');
     } catch (err) {
@@ -120,4 +120,13 @@ function localDay(d) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-module.exports = { Logger, LEVELS, localDay };
+/** Hora local con desfase, p. ej. 2026-12-14T18:13:14.040-05:00 */
+function localStamp(d) {
+  const p = (n, w = 2) => String(Math.abs(n)).padStart(w, '0');
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  return `${localDay(d)}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}` +
+    `${sign}${p(Math.trunc(off / 60))}:${p(off % 60)}`;
+}
+
+module.exports = { Logger, LEVELS, localDay, localStamp };

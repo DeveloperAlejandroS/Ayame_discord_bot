@@ -32,7 +32,7 @@ test('escribe archivo con hora y nivel', async () => {
   await logger.close();
   const file = path.join(dir, `ayame-${localDay(new Date(2026, 11, 14))}.log`);
   const text = fs.readFileSync(file, 'utf8');
-  assert.match(text, /^\d{4}-\d{2}-\d{2}T.* ERROR fallo 42\n$/);
+  assert.match(text, /^2026-12-14T10:00:00\.000[+-]\d{2}:\d{2} ERROR fallo 42\n$/);
 });
 
 test('borra logs más viejos que keepDays', async () => {
