@@ -1,7 +1,7 @@
 'use strict';
 
 const { spawn } = require('child_process');
-const { YTDLP } = require('./ytdlp');
+const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 
 const YT_URL_REGEX   = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/.+/;
 const PLAYLIST_REGEX = /[?&]list=([a-zA-Z0-9_-]+)/;
@@ -41,17 +41,19 @@ const PRINT_FMT = '%(id)s\t%(title)s\t%(duration)s\t%(thumbnail)s';
  */
 function runYtdlp(args, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(YTDLP, args);
+    const proc = spawn(YTDLP, [...YTDLP_BASE_ARGS, ...args], { windowsHide: true });
+    proc.stdout.setEncoding('utf8'); // no parte caracteres multibyte entre trozos
+    proc.stderr.setEncoding('utf8');
     let out = '';
     let err = '';
-    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error('yt-dlp timeout')); }, timeoutMs);
-    proc.stdout.on('data', d => { out += d.toString(); });
-    proc.stderr.on('data', d => { err += d.toString(); });
+    const timer = setTimeout(() => { killYtdlp(proc); reject(new Error('yt-dlp timeout')); }, timeoutMs);
+    proc.stdout.on('data', d => { out += d; });
+    proc.stderr.on('data', d => { err += d; });
     proc.on('error', e => { clearTimeout(timer); reject(e); });
     proc.on('close', code => {
       clearTimeout(timer);
       if (code !== 0 && !out.trim()) return reject(new Error(err.trim().split('\n').pop() || `yt-dlp exit ${code}`));
-      resolve(out.split('\n').filter(l => l.trim()));
+      resolve(out.split(/\r?\n/).filter(l => l.trim()));
     });
   });
 }

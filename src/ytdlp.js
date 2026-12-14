@@ -5,6 +5,7 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 
 const binaryName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
 
@@ -43,4 +44,20 @@ function findYtdlp() {
 const YTDLP = findYtdlp();
 console.log('[yt-dlp] Usando:', YTDLP);
 
-module.exports = { YTDLP };
+// En Windows, yt-dlp escribe con la página de códigos del sistema cuando su
+// salida va a una tubería, y los títulos con japonés, emojis, etc. se pierden.
+const YTDLP_BASE_ARGS = ['--encoding', 'utf-8'];
+
+/**
+ * Mata un proceso de yt-dlp. En Windows yt-dlp.exe es un lanzador que abre otro
+ * proceso: matar solo el primero deja el segundo vivo, así que se usa taskkill.
+ */
+function killYtdlp(proc) {
+  if (proc.exitCode !== null || proc.signalCode !== null || !proc.pid) return;
+  if (process.platform !== 'win32') { proc.kill('SIGKILL'); return; }
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  spawn(taskkill, ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    .on('error', () => proc.kill('SIGKILL'));
+}
+
+module.exports = { YTDLP, YTDLP_BASE_ARGS, killYtdlp };

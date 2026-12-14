@@ -11,25 +11,26 @@ const {
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
-const { YTDLP } = require('./ytdlp');
+const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 const EPIPE_SUPPRESS = err => { if (err.code !== 'EPIPE') console.error('[pipe]', err.message); };
 
-function silentKill(proc) {
+function silentKill(proc, kill = p => p.kill('SIGKILL')) {
   if (!proc || proc.killed) return;
-  try { proc.stdout?.destroy(); proc.stdin?.destroy(); proc.kill('SIGKILL'); } catch {}
+  try { proc.stdout?.destroy(); proc.stdin?.destroy(); kill(proc); } catch {}
 }
 
 function createYtdlpStream(url) {
-  const ytdlp = spawn(YTDLP, [url, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-']);
+  const ytdlp = spawn(YTDLP, [...YTDLP_BASE_ARGS, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-', '--', url], { windowsHide: true });
   const ffmpeg = spawn('ffmpeg', [
     '-i', 'pipe:0', '-vn',
     '-acodec', 'libopus', '-f', 'webm',
     '-ar', '48000', '-ac', '2', '-b:a', '128k',
     '-loglevel', 'error', 'pipe:1',
-  ]);
+  ], { windowsHide: true });
+  let killed = false; // al saltar o parar, los errores de tubería rota son normales
 
   ytdlp.stdout.on('error', EPIPE_SUPPRESS);
   ffmpeg.stdin.on('error', EPIPE_SUPPRESS);
@@ -48,20 +49,21 @@ function createYtdlpStream(url) {
     try { ffmpeg.stdin.end(); } catch {}
   });
   ytdlp.stderr.on('data', d => {
+    if (killed) return;
     const m = d.toString().trim();
     if (m) { ytdlpErr += m; console.error('[yt-dlp]', m); }
   });
-  ffmpeg.stderr.on('data', d => { const m = d.toString().trim(); if (m) console.error('[ffmpeg]', m); });
+  ffmpeg.stderr.on('data', d => { if (killed) return; const m = d.toString().trim(); if (m) console.error('[ffmpeg]', m); });
 
   ytdlp.on('close', code => {
-    if (code !== 0 && code !== null) console.error('[yt-dlp] exit', code);
+    if (!killed && code !== 0 && code !== null) console.error('[yt-dlp] exit', code);
     try { ffmpeg.stdin.end(); } catch {}
   });
 
   return {
     stream: ffmpeg.stdout,
     type: StreamType.WebmOpus, // ffmpeg ya entrega Opus en WebM: sin recodificar
-    kill: () => { silentKill(ytdlp); silentKill(ffmpeg); },
+    kill: () => { killed = true; silentKill(ytdlp, killYtdlp); silentKill(ffmpeg); },
     getYtdlpError: () => ytdlpErr,
   };
 }
