@@ -1,14 +1,17 @@
 'use strict';
 
-const { EmbedBuilder, InteractionType }       = require('discord.js');
+const { EmbedBuilder, MessageFlags }          = require('discord.js');
 const { VoiceConnectionStatus }               = require('@discordjs/voice');
 const MusicQueue                              = require('./MusicQueue');
-const { resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, extractShuffleFlag, shuffle: shuffleArray } = require('./resolver');
+const {
+  resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, cleanRadioUrl,
+  extractShuffleFlag, shuffle: shuffleArray,
+} = require('./resolver');
 const { reply, COLORS }                       = require('./personality');
 const {
   nowPlayingEmbed, pausedEmbed, addedEmbed,
   playlistEmbed, queueEmbed, errorEmbed,
-  infoEmbed, playerButtons, safeThumb,
+  infoEmbed, playerButtons,
 } = require('./ui');
 
 /** @type {Map<string, MusicQueue>} guildId → MusicQueue */
@@ -17,8 +20,46 @@ const queues = new Map();
 /** @type {Map<string, { messageId: string, channelId: string }>} guildId → active player message */
 const playerMessages = new Map();
 
-function getQueue(guildId)    { return queues.get(guildId) ?? null; }
-function deleteQueue(guildId) { queues.delete(guildId); playerMessages.delete(guildId); }
+/** @type {Map<string, string>} guildId → último canal de texto donde se usó !play */
+const lastTextChannels = new Map();
+
+function getQueue(guildId) { return queues.get(guildId) ?? null; }
+
+/**
+ * Borra la cola del mapa. Si se pasa `queue`, solo la borra si sigue siendo la
+ * registrada (evita que una cola vieja al destruirse borre la nueva).
+ */
+function deleteQueue(guildId, queue) {
+  if (queue && queues.get(guildId) !== queue) return;
+  queues.delete(guildId);
+  playerMessages.delete(guildId);
+}
+
+function getLastTextChannelId(guildId) { return lastTextChannels.get(guildId) ?? null; }
+
+/**
+ * Comprueba que quien da la orden está en el mismo canal de voz que el bot.
+ * Devuelve un mensaje de error o null si todo está bien.
+ */
+function voiceGuard(member, q) {
+  const userChannel = member?.voice?.channel?.id;
+  if (!userChannel) return 'Join a voice channel to control playback~! 🎀';
+  if (q?.voiceChannelId && q.voiceChannelId !== userChannel) {
+    return 'You need to be in the same voice channel as me~! 🎀';
+  }
+  return null;
+}
+
+/** Espera a que empiece la siguiente pista (o null si no hay) tras un skip. */
+function skipAndWait(q) {
+  if (q.tracks.length === 0 && !q.looping) { q.skip(); return Promise.resolve(null); }
+  return new Promise(resolve => {
+    const onStart = track => { clearTimeout(timer); resolve(track); };
+    const timer = setTimeout(() => { q.off('trackStart', onStart); resolve(null); }, 5000);
+    q.once('trackStart', onStart);
+    q.skip();
+  });
+}
 
 // ── Queue bootstrap ───────────────────────────────────────────────────────────
 
@@ -33,9 +74,14 @@ async function ensureQueue(message, voiceChannel) {
 
   let queue = getQueue(message.guildId);
   if (!queue) {
-    queue = new MusicQueue(message.channel, () => deleteQueue(message.guildId));
+    queue = new MusicQueue(message.channel, q => deleteQueue(message.guildId, q));
     queues.set(message.guildId, queue);
-    await queue.connect(voiceChannel);
+    try {
+      await queue.connect(voiceChannel);
+    } catch (err) {
+      deleteQueue(message.guildId, queue);
+      throw err;
+    }
   }
   return queue;
 }
@@ -92,13 +138,14 @@ async function handleButton(interaction) {
   const q = getQueue(interaction.guildId);
 
   if (!q?.current) {
-    return interaction.reply({ embeds: [errorEmbed('Nothing Playing', 'There\'s nothing playing right now~! 🥺')], ephemeral: true });
+    return interaction.reply({ embeds: [errorEmbed('Nothing Playing', 'There\'s nothing playing right now~! 🥺')], flags: MessageFlags.Ephemeral });
   }
 
-  // Only the person in voice can control
+  // Solo quien está en el mismo canal de voz que el bot puede controlar
   const member = await interaction.guild.members.fetch(interaction.user.id);
-  if (!member.voice?.channel) {
-    return interaction.reply({ embeds: [errorEmbed('Not in Voice', 'Join a voice channel to control playback~! 🎀')], ephemeral: true });
+  const guardMsg = voiceGuard(member, q);
+  if (guardMsg) {
+    return interaction.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)], flags: MessageFlags.Ephemeral });
   }
 
   await interaction.deferUpdate();
@@ -115,12 +162,7 @@ async function handleButton(interaction) {
       break;
 
     case 'player_skip': {
-      const skippedTitle = q.current.title;
-      const nextTrack = await new Promise(resolve => {
-        const timer = setTimeout(() => resolve(null), 5000);
-        q.once('trackStart', track => { clearTimeout(timer); resolve(track); });
-        q.skip();
-      });
+      const nextTrack = await skipAndWait(q);
       if (nextTrack) {
         await sendPlayerMessage(interaction.channel, q, interaction.guildId);
       } else {
@@ -137,7 +179,7 @@ async function handleButton(interaction) {
     case 'player_stop':
       await clearPlayerMessage(interaction.channel, interaction.guildId);
       q.stop();
-      deleteQueue(interaction.guildId);
+      deleteQueue(interaction.guildId, q);
       await interaction.channel.send({ embeds: [infoEmbed('⏹️ Stopped~!', reply('stop'), 'error')] });
       break;
   }
@@ -155,15 +197,17 @@ async function play(message, args) {
     return message.reply({ embeds: [errorEmbed('Not in Voice', reply('noVoice'))] });
   }
 
+  const existing = getQueue(message.guildId);
+  if (existing?.current && existing.voiceChannelId && existing.voiceChannelId !== voiceChannel.id) {
+    return message.reply({ embeds: [errorEmbed('Busy', 'I\'m already playing in another voice channel~! Join me there 🎀')] });
+  }
+
+  lastTextChannels.set(message.guildId, message.channel.id);
   const { query, shouldShuffle } = extractShuffleFlag(args);
 
   // ── Radio/Mix ───────────────────────────────────────────────────────────────
   if (isRadioUrl(query)) {
-    const cleanUrl = query
-      .replace(/[?&]list=[^&]*/g, '')
-      .replace(/[?&]start_radio=[^&]*/g, '')
-      .replace(/&&+/, '&')
-      .replace(/[?&]$/, '');
+    const cleanUrl = cleanRadioUrl(query);
 
     const msg = await message.reply({ embeds: [infoEmbed('🔍 Searching~!', 'Looking up the video... 🌸')] });
     try {
@@ -181,7 +225,7 @@ async function play(message, args) {
       }
     } catch (err) {
       console.error('[play:radio]', err.message);
-      msg.edit({ embeds: [errorEmbed('Couldn\'t Find It', 'I wasn\'t able to load that video~ 🥺')] });
+      msg.edit({ embeds: [errorEmbed('Couldn\'t Find It', 'I wasn\'t able to load that video~ 🥺')] }).catch(() => {});
     }
     return;
   }
@@ -208,7 +252,7 @@ async function play(message, args) {
       await sendPlayerMessage(message.channel, queue, message.guildId);
     } catch (err) {
       console.error('[play:playlist]', err.message);
-      msg.edit({ embeds: [errorEmbed('Playlist Error', 'I couldn\'t load that playlist~ 🥺 Make sure it\'s public!')] });
+      msg.edit({ embeds: [errorEmbed('Playlist Error', 'I couldn\'t load that playlist~ 🥺 Make sure it\'s public!')] }).catch(() => {});
     }
     return;
   }
@@ -230,8 +274,8 @@ async function play(message, args) {
     }
   } catch (err) {
     console.error('[play]', err.message);
-    deleteQueue(message.guildId);
-    msg.edit({ embeds: [errorEmbed('Not Found', 'I couldn\'t find that song~ 🥺 Try a different search!')] });
+    // No se borra la cola: si ya sonaba música debe seguir funcionando.
+    msg.edit({ embeds: [errorEmbed('Not Found', 'I couldn\'t find that song~ 🥺 Try a different search!')] }).catch(() => {});
   }
 }
 
@@ -240,12 +284,10 @@ async function play(message, args) {
 async function skip(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing to Skip', 'Nothing is playing right now~!')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
 
-  const nextTrack = await new Promise(resolve => {
-    const timer = setTimeout(() => resolve(null), 5000);
-    q.once('trackStart', track => { clearTimeout(timer); resolve(track); });
-    q.skip();
-  });
+  const nextTrack = await skipAndWait(q);
 
   await message.reply({ embeds: [infoEmbed('⏭️ Skipped~!', reply('skip'), 'warning')] });
 
@@ -261,10 +303,12 @@ async function skip(message) {
 async function stop(message) {
   const q = getQueue(message.guildId);
   if (!q) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~!')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
   await clearPlayerMessage(message.channel, message.guildId);
   q.stop();
-  deleteQueue(message.guildId);
-  message.reply({ embeds: [infoEmbed('⏹️ Stopped~!', reply('stop'), 'error')] });
+  deleteQueue(message.guildId, q);
+  return message.reply({ embeds: [infoEmbed('⏹️ Stopped~!', reply('stop'), 'error')] });
 }
 
 // ── !pause ────────────────────────────────────────────────────────────────────
@@ -272,9 +316,11 @@ async function stop(message) {
 async function pause(message) {
   const q = getQueue(message.guildId);
   if (!q?.isPlaying()) return message.reply({ embeds: [errorEmbed('Not Playing', 'Nothing is playing right now~!')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
   q.pause();
   await updatePlayerMessage(message.channel, q, message.guildId, true);
-  message.reply({ embeds: [infoEmbed('⏸️ Paused~!', reply('pause'), 'warning')] });
+  return message.reply({ embeds: [infoEmbed('⏸️ Paused~!', reply('pause'), 'warning')] });
 }
 
 // ── !resume ───────────────────────────────────────────────────────────────────
@@ -282,9 +328,11 @@ async function pause(message) {
 async function resume(message) {
   const q = getQueue(message.guildId);
   if (!q?.isPaused()) return message.reply({ embeds: [errorEmbed('Not Paused', 'Playback isn\'t paused~!')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
   q.resume();
   await updatePlayerMessage(message.channel, q, message.guildId, false);
-  message.reply({ embeds: [infoEmbed('▶️ Resumed~!', reply('resume'), 'success')] });
+  return message.reply({ embeds: [infoEmbed('▶️ Resumed~!', reply('resume'), 'success')] });
 }
 
 // ── !queue ────────────────────────────────────────────────────────────────────
@@ -292,7 +340,7 @@ async function resume(message) {
 function showQueue(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [infoEmbed('📋 Queue', reply('queueEmpty'), 'warning')] });
-  message.reply({ embeds: [queueEmbed(q)] });
+  return message.reply({ embeds: [queueEmbed(q)] });
 }
 
 // ── !loop ─────────────────────────────────────────────────────────────────────
@@ -300,9 +348,11 @@ function showQueue(message) {
 async function loop(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing to loop~!')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
   q.looping = !q.looping;
   await updatePlayerMessage(message.channel, q, message.guildId, q.isPaused());
-  message.reply({
+  return message.reply({
     embeds: [infoEmbed(
       q.looping ? '🔁 Loop ON~! 💕' : '🔁 Loop OFF~',
       q.looping ? 'Looping this song~! 🌸' : 'Loop disabled~!',
@@ -318,8 +368,10 @@ function shuffle(message) {
   if (!q?.tracks?.length || q.tracks.length < 2) {
     return message.reply({ embeds: [errorEmbed('Not Enough Songs', 'I need at least 2 songs in the queue to shuffle~! 🥺')] });
   }
-  shuffleArray(q.tracks);
-  message.reply({ embeds: [infoEmbed('🔀 Shuffled~!', `Mixed up ${q.tracks.length} songs in the queue~! 💕`, 'success')] });
+  const guardMsg = voiceGuard(message.member, q);
+  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  q.shuffle(shuffleArray);
+  return message.reply({ embeds: [infoEmbed('🔀 Shuffled~!', `Mixed up ${q.tracks.length} songs in the queue~! 💕`, 'success')] });
 }
 
 // ── !np ───────────────────────────────────────────────────────────────────────
@@ -327,13 +379,13 @@ function shuffle(message) {
 function nowPlaying(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
-  message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: [playerButtons(q.isPaused(), q.looping)] });
+  return message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: [playerButtons(q.isPaused(), q.looping)] });
 }
 
 // ── !help ─────────────────────────────────────────────────────────────────────
 
 function help(message) {
-  message.reply({
+  return message.reply({
     embeds: [
       new EmbedBuilder()
         .setColor(COLORS.primary)
@@ -358,4 +410,7 @@ function help(message) {
   });
 }
 
-module.exports = { play, skip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help, handleButton, getQueue };
+module.exports = {
+  play, skip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
+  handleButton, getQueue, getLastTextChannelId,
+};
