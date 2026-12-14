@@ -8,6 +8,7 @@ const {
   escapeMarkdown,
 } = require('discord.js');
 const { COLORS } = require('./personality');
+const { formatClock } = require('./timeutil');
 
 // ── Thumbnail guard ───────────────────────────────────────────────────────────
 
@@ -25,16 +26,19 @@ function linkText(val) {
 // ── Progress bar ──────────────────────────────────────────────────────────────
 
 /**
- * Build a visual progress bar.
- * Since we don't track elapsed time (no seekbar in Discord audio),
- * we show an animated "playing" bar instead.
+ * Barra de progreso con la posición real (se calcula al enviar/editar el mensaje,
+ * no se mueve sola). Sin duración conocida (directos) muestra solo el tiempo.
  * @param {boolean} paused
+ * @param {number} position segundos reproducidos
+ * @param {number} total duración en segundos (0 = desconocida)
  */
-function progressBar(paused = false) {
-  const filled  = paused ? '▬' : '▰';
-  const empty   = '▱';
-  const bar     = filled.repeat(4) + empty.repeat(16);
-  return paused ? `⏸ \`${bar}\`` : `▶ \`${bar}\``;
+function progressBar(paused = false, position = 0, total = 0) {
+  const SIZE = 20;
+  const icon = paused ? '⏸' : '▶';
+  if (!total) return `${icon} \`${formatClock(position)}\``;
+  const filled = Math.min(SIZE, Math.max(0, Math.round((position / total) * SIZE)));
+  const bar = '▰'.repeat(filled) + '▱'.repeat(SIZE - filled);
+  return `${icon} \`${bar}\` \`${formatClock(position)} / ${formatClock(total)}\``;
 }
 
 // ── Now Playing embed ─────────────────────────────────────────────────────────
@@ -53,7 +57,8 @@ function nowPlayingEmbed(track, queue) {
       { name: '⏱ Duration',    value: `\`${track.duration}\``,                       inline: true },
       { name: '👤 Requested by', value: track.requester ?? 'Unknown',                 inline: true },
       { name: '🔁 Loop',        value: looping ? '`ON`' : '`OFF`',                   inline: true },
-      { name: '▶ Progress',     value: progressBar(false),                            inline: false },
+      { name: '🔊 Volume',      value: `\`${queue.volume ?? 100}%\``,                 inline: true },
+      { name: '▶ Progress',     value: progressBar(false, queue.positionSec ?? 0, track.durationSec ?? 0), inline: false },
       { name: '🎶 Up Next',     value: upNext ? `[${linkText(upNext.title)}](${upNext.url})` : '*Nothing — add more songs!*', inline: false }
     )
     .setFooter({ text: `${queue.tracks.length} song${queue.tracks.length !== 1 ? 's' : ''} in queue` })
@@ -66,7 +71,7 @@ function nowPlayingEmbed(track, queue) {
 
 // ── Paused embed ──────────────────────────────────────────────────────────────
 
-function pausedEmbed(track) {
+function pausedEmbed(track, queue) {
   const thumb = safeThumb(track.thumbnail);
   const e = new EmbedBuilder()
     .setColor(COLORS.warning)
@@ -76,9 +81,9 @@ function pausedEmbed(track) {
     .addFields(
       { name: '⏱ Duration',    value: `\`${track.duration}\``, inline: true },
       { name: '👤 Requested by', value: track.requester ?? 'Unknown', inline: true },
-      { name: '▶ Progress',    value: progressBar(true), inline: false },
+      { name: '▶ Progress',    value: progressBar(true, queue?.positionSec ?? 0, track.durationSec ?? 0), inline: false },
     )
-    .setFooter({ text: 'Use the ▶ button or !resume to continue' });
+    .setFooter({ text: 'Use the ▶ button or resume to continue' });
 
   if (thumb) e.setThumbnail(thumb);
   return e;
@@ -202,6 +207,7 @@ function playerButtons(paused = false, looping = false) {
 }
 
 module.exports = {
+  progressBar,
   safeThumb,
   linkText,
   nowPlayingEmbed,

@@ -24,14 +24,27 @@ function silentKill(proc, kill = p => p.kill('SIGKILL')) {
   try { proc.stdout?.destroy(); proc.stdin?.destroy(); kill(proc); } catch {}
 }
 
-function createYtdlpStream(url) {
-  const ytdlp = spawn(YTDLP, [...YTDLP_BASE_ARGS, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-', '--', url], { windowsHide: true });
-  const ffmpeg = spawn('ffmpeg', [
-    '-i', 'pipe:0', '-vn',
+/**
+ * Argumentos de ffmpeg. ffmpeg ya recodifica a Opus, así que el volumen y el
+ * punto de inicio no cuestan nada extra.
+ * @param {{ seekSec?: number, volume?: number }} opts
+ */
+function ffmpegArgs({ seekSec = 0, volume = 100 } = {}) {
+  const args = [];
+  if (seekSec > 0) args.push('-ss', String(seekSec)); // con entrada por tubería, ffmpeg descarta hasta ahí
+  args.push('-i', 'pipe:0', '-vn');
+  if (volume !== 100) args.push('-af', `volume=${(volume / 100).toFixed(2)}`);
+  args.push(
     '-acodec', 'libopus', '-f', 'webm',
     '-ar', '48000', '-ac', '2', '-b:a', '128k',
     '-loglevel', 'error', 'pipe:1',
-  ], { windowsHide: true });
+  );
+  return args;
+}
+
+function createYtdlpStream(url, opts = {}) {
+  const ytdlp = spawn(YTDLP, [...YTDLP_BASE_ARGS, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-', '--', url], { windowsHide: true });
+  const ffmpeg = spawn('ffmpeg', ffmpegArgs(opts), { windowsHide: true });
   let killed = false; // al saltar o parar, los errores de tubería rota son normales
 
   ytdlp.stdout.on('error', EPIPE_SUPPRESS);
@@ -113,6 +126,9 @@ class MusicQueue extends EventEmitter {
     this._errorReported = false;
     this._failStreak    = 0;
     this._destroyed     = false;
+    this.volume         = 100;  // % (0-200), se aplica en ffmpeg
+    this._offsetMs      = 0;    // dónde empezó el stream actual (seek)
+    this.skipVotes      = new Set();
 
     this.player.on(AudioPlayerStatus.Idle,    () => this._onIdle());
     this.player.on(AudioPlayerStatus.Playing, () => this._clearIdleTimer());
@@ -139,6 +155,8 @@ class MusicQueue extends EventEmitter {
       current:        pick(this.current),
       paused:         this.isPaused(),
       looping:        this.looping,
+      volume:         this.volume,
+      positionSec:    Math.floor(this.positionSec),
       total:          this.tracks.length,
       tracks:         this.tracks.slice(0, REPORT_QUEUE_SIZE).map(pick),
     };
@@ -218,7 +236,7 @@ class MusicQueue extends EventEmitter {
     if (this._destroyed) return;
 
     // Detecta pistas que terminan casi al instante (yt-dlp/ffmpeg fallaron).
-    const played = this._resource?.playbackDuration ?? 0;
+    const played = (this._resource?.playbackDuration ?? 0) + this._offsetMs;
     if (this.current && played < MIN_PLAY_MS && !this._skipRequested) {
       this._failStreak++;
       if (!this._errorReported) {
@@ -277,7 +295,9 @@ class MusicQueue extends EventEmitter {
 
     try {
       console.log('[Stream]', this.current.title);
-      const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url);
+      this._offsetMs = 0;
+      this.skipVotes.clear();
+      const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url, { volume: this.volume });
       this._killStream = kill;
       this._getError   = getYtdlpError;
       this._resource   = createAudioResource(stream, { inputType: type, inlineVolume: false });
@@ -291,6 +311,72 @@ class MusicQueue extends EventEmitter {
       if (this._failStreak >= MAX_FAIL_STREAK) { this.stop(); return; }
       this._playNext();
     }
+  }
+
+  /** Segundos reproducidos de la pista actual. */
+  get positionSec() {
+    if (!this.current) return 0;
+    return (this._offsetMs + (this._resource?.playbackDuration ?? 0)) / 1000;
+  }
+
+  /**
+   * Vuelve a abrir la pista actual desde `seconds` (seek, replay, volumen).
+   * El recurso nuevo sustituye al viejo sin pasar por Idle, así la cola no avanza.
+   */
+  restartAt(seconds) {
+    if (!this.current || this._destroyed) return false;
+    const seekSec = Math.max(0, Math.floor(seconds));
+    const wasPaused = this.isPaused();
+    const oldKill = this._killStream;
+
+    const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url, { seekSec, volume: this.volume });
+    this._killStream = kill;
+    this._getError   = getYtdlpError;
+    this._offsetMs   = seekSec * 1000;
+    this._errorReported = false;
+    this._resource   = createAudioResource(stream, { inputType: type, inlineVolume: false });
+    this.player.play(this._resource);
+    oldKill?.();
+
+    if (wasPaused) {
+      // pause() solo funciona en Playing: se pausa en cuanto arranque.
+      this.player.once(AudioPlayerStatus.Playing, () => this.pause());
+    }
+    console.log(`[Queue] Reinicio en ${seekSec}s: ${this.current.title}`);
+    return true;
+  }
+
+  /** Cambia el volumen (0-200 %). Si hay algo sonando, se reabre donde iba. */
+  setVolume(percent) {
+    this.volume = Math.max(0, Math.min(200, Math.round(percent)));
+    if (this.current) this.restartAt(this.positionSec);
+    return this.volume;
+  }
+
+  /** Quita la pista en la posición `index` (1 = la siguiente). */
+  remove(index) {
+    if (index < 1 || index > this.tracks.length) return null;
+    const [track] = this.tracks.splice(index - 1, 1);
+    this._reportQueue();
+    return track;
+  }
+
+  /** Mueve una pista de `from` a `to` (posiciones desde 1). */
+  move(from, to) {
+    const n = this.tracks.length;
+    if (from < 1 || from > n || to < 1 || to > n) return null;
+    const [track] = this.tracks.splice(from - 1, 1);
+    this.tracks.splice(to - 1, 0, track);
+    this._reportQueue();
+    return track;
+  }
+
+  /** Vacía la cola sin tocar la canción actual. Devuelve cuántas quitó. */
+  clear() {
+    const count = this.tracks.length;
+    this.tracks = [];
+    this._reportQueue();
+    return count;
   }
 
   _stopCurrentStream() {
@@ -359,3 +445,4 @@ class MusicQueue extends EventEmitter {
 }
 
 module.exports = MusicQueue;
+module.exports.ffmpegArgs = ffmpegArgs;

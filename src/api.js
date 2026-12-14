@@ -12,7 +12,9 @@
 //   GET  /health   estado general (sesión, yt-dlp, uptime)
 //   GET  /status   colas por servidor
 //   POST /play     { "query": "...", "guildId"?: "..." }
-//   POST /control  { "action": "skip|stop|pause|resume", "guildId"?: "..." }
+//   POST /control  { "action": "skip|stop|pause|resume|replay|clear", "guildId"?: "..." }
+//                  { "action": "volume", "value": 0-200 } · { "action": "seek", "seconds": 90 }
+//                  { "action": "remove", "index": 1 } · { "action": "move", "from": 3, "to": 1 }
 //   GET  /events   Server-Sent Events: hello, track, queue, idle, skip, state, log
 
 const http   = require('http');
@@ -20,7 +22,7 @@ const crypto = require('crypto');
 const fs     = require('fs');
 
 const MAX_BODY = 16 * 1024;
-const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume']);
+const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume', 'volume', 'seek', 'replay', 'remove', 'move', 'clear']);
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -127,7 +129,7 @@ function createApi({ host = '127.0.0.1', port = 0, token, bus, adapter, logger }
         case 'POST /control': {
           const body = await readJson(req);
           if (!ACTIONS.has(body.action)) throw new HttpError(400, `"action" debe ser: ${[...ACTIONS].join(', ')}`);
-          const result = await adapter.control(body.action, body.guildId);
+          const result = await adapter.control(body.action, body.guildId, body);
           return send(res, result?.ok === false ? 409 : 200, result ?? { ok: true });
         }
 

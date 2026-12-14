@@ -1,6 +1,6 @@
 {
   "name": "discord-music-bot",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Ayame: bot de música para Discord (discord.js v14 + yt-dlp + ffmpeg)",
   "main": "src/index.js",
   "scripts": {

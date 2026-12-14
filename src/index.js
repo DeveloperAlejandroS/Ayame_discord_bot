@@ -34,11 +34,12 @@ const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, Permission
 const { setRandomStatus, NAME }       = require('./personality');
 const { handleFreeGames, handleDeals } = require('./games');
 const {
-  play, skip, stop, pause, resume,
+  play, skip, forceSkip, stop, pause, resume,
   showQueue, loop, shuffle, nowPlaying, help,
+  volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
   handleButton, getQueue, allQueues, getLastTextChannelId,
 } = require('./commands');
-const { GuildSettings }    = require('./store');
+const { guildSettings }    = require('./settings');
 const { startApi }         = require('./api');
 const bus                  = require('./bus');
 const { YTDLP }            = require('./ytdlp');
@@ -51,8 +52,6 @@ if (!config.token) {
   return;
 }
 
-// Ajustes por servidor (data/guilds.json). De momento solo el prefijo.
-const guildSettings = new GuildSettings(config.dataDir, { prefix: config.prefix });
 const startedAt = Date.now();
 let ytdlpVersion = null;
 let api = null;
@@ -67,15 +66,29 @@ const client = new Client({
 });
 
 const COMMANDS = {
-  play, skip, stop, pause, resume,
-  queue:      showQueue,
+  play,       p: play,
+  skip,       s: skip,
+  forceskip:  forceSkip, fs: forceSkip,
+  stop,       leave: stop,
+  pause,
+  resume,
+  queue:      showQueue, q: showQueue,
   loop,
   shuffle,
   np:         nowPlaying,
   nowplaying: nowPlaying,
+  volume,     vol: volume,
+  seek,
+  replay,
+  remove,     rm: remove,
+  move,       mv: move,
+  clear,
+  prefix:     prefixCmd,
+  dj,
+  voteskip,
   help,
-  freegames: handleFreeGames,
-  deals:     handleDeals,
+  freegames:  handleFreeGames,
+  deals:      handleDeals,
 };
 
 // ── Ready ─────────────────────────────────────────────────────────────────────
@@ -255,16 +268,39 @@ const apiAdapter = {
     return playFromLauncher(query, guildId);
   },
 
-  control: (action, guildId) => {
+  control: (action, guildId, body = {}) => {
     const q = queueFor(guildId);
     if (!q?.current) return { ok: false, error: 'No hay nada sonando.' };
+    const num = v => (Number.isFinite(Number(v)) ? Math.floor(Number(v)) : null);
     switch (action) {
       case 'skip':   q.skip();   break;
       case 'stop':   q.stop();   break;
       case 'pause':  q.pause();  break;
       case 'resume': q.resume(); break;
+      case 'replay': q.restartAt(0); break;
+      case 'clear':  q.clear();  break;
+      case 'volume': {
+        const v = num(body.value);
+        if (v === null || v < 0 || v > 200) return { ok: false, error: '"value" debe ir de 0 a 200.' };
+        q.setVolume(v);
+        guildSettings.set(q.guildId, { volume: v });
+        break;
+      }
+      case 'seek': {
+        const sec = num(body.seconds);
+        const total = q.current.durationSec || 0;
+        if (sec === null || sec < 0 || !total || sec >= total) return { ok: false, error: `"seconds" debe ir de 0 a ${Math.max(0, total - 1)}.` };
+        q.restartAt(sec);
+        break;
+      }
+      case 'remove':
+        if (!q.remove(num(body.index))) return { ok: false, error: '"index" fuera de la cola.' };
+        break;
+      case 'move':
+        if (!q.move(num(body.from), num(body.to))) return { ok: false, error: '"from"/"to" fuera de la cola.' };
+        break;
     }
-    return { ok: true, guildId: q.guildId };
+    return { ok: true, guildId: q.guildId, state: q.snapshot() };
   },
 };
 

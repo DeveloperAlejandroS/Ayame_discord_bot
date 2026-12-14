@@ -38,6 +38,54 @@ GitHub Actions los ejecuta en cada push y PR, en Linux y Windows.
 
 ## Comandos
 
+El prefijo por defecto es `!` y cada servidor puede cambiarlo con `!prefix`.
+
+| Comando | Qué hace |
+|---|---|
+| `!play <canción / URL / playlist>` (`!p`) | Reproduce o añade a la cola |
+| `!play <playlist> shuffle` | Carga una playlist mezclada |
+| `!skip` (`!s`) | Salta la canción. Con 3 o más oyentes pide votos (la mitad) |
+| `!forceskip` (`!fs`) | Salta sin votación (DJ) |
+| `!stop` | Para, vacía la cola y sale del canal |
+| `!pause` / `!resume` | Pausa / reanuda |
+| `!volume [0-200]` (`!vol`) | Muestra o cambia el volumen (se guarda por servidor) |
+| `!seek <1:30 \| 90 \| +15 \| -10>` | Salta a un punto de la canción |
+| `!replay` | Vuelve a empezar la canción |
+| `!queue` (`!q`) | Muestra la cola |
+| `!remove <n>` (`!rm`) | Quita la canción n de la cola |
+| `!move <de> <a>` (`!mv`) | Cambia una canción de posición |
+| `!clear` | Vacía la cola (la actual sigue sonando) |
+| `!shuffle` | Mezcla la cola |
+| `!loop` | Repite la canción actual |
+| `!np` | Canción actual con botones |
+| `!freegames` | Juegos gratis (Epic, Steam y más) |
+| `!deals` | Las 10 mejores ofertas (CheapShark) |
+| `!help` | Ayuda |
+
+**Ajustes del servidor** (requieren el permiso *Gestionar servidor*):
+
+| Comando | Qué hace |
+|---|---|
+| `!prefix [nuevo]` | Muestra o cambia el prefijo (1 a 5 caracteres) |
+| `!dj [@rol \| off]` | Rol DJ. Con rol, stop, volumen, seek, mover, borrar, loop, shuffle y pausa quedan para DJs y admins. Quien pidió una canción puede quitarla o hacer seek/replay en ella, y quien está solo con el bot puede usarlo todo |
+| `!voteskip [on \| off]` | Activa o desactiva la votación para saltar (activada por defecto) |
+
+Para controlar la música hay que estar en el mismo canal de voz que el bot.
+Si nadie añade canciones en 3 minutos (`IDLE_TIMEOUT_MIN`), el bot sale del canal.
+El volumen y el seek vuelven a abrir la canción en el punto donde iba, así que hay un corte de
+uno o dos segundos. En vídeos muy largos, un seek lejano tarda más porque hay que descargar
+hasta ese punto.
+
+## Tests
+
+```bash
+npm test
+```
+
+GitHub Actions los ejecuta en cada push y PR, en Linux y Windows.
+
+## Comandos
+
 | Comando | Qué hace |
 |---|---|
 | `!play <canción / URL / playlist>` | Reproduce o añade a la cola |
@@ -67,6 +115,9 @@ src/
 ├── api.js         ← API local para el launcher (127.0.0.1 + token)
 ├── bus.js         ← eventos internos (pista, cola, pausa...) que la API reenvía
 ├── ytdlpUpdater.js← actualización automática de yt-dlp
+├── settings.js    ← ajustes por servidor (prefijo, rol DJ, votación, volumen)
+├── permissions.js ← rol DJ y votos para saltar
+├── timeutil.js    ← tiempos para !seek y la barra de progreso
 ├── commands.js    ← comandos de música y botones
 ├── MusicQueue.js  ← cola y reproductor por servidor (yt-dlp → ffmpeg → Discord)
 ├── resolver.js    ← búsqueda y playlists con yt-dlp
@@ -89,7 +140,7 @@ piden la cabecera `Authorization: Bearer <token>`.
 | `GET /health` | Versión, sesión, servidores, versión de yt-dlp |
 | `GET /status` | Colas por servidor (canción actual, pausa, loop, siguientes 50) |
 | `POST /play` | `{ "query": "...", "guildId"?: "..." }` reproduce o añade a la cola |
-| `POST /control` | `{ "action": "skip" \| "stop" \| "pause" \| "resume", "guildId"?: "..." }` |
+| `POST /control` | `{ "action": "skip" \| "stop" \| "pause" \| "resume" \| "replay" \| "clear", "guildId"?: "..." }`, y también `volume` (`value`), `seek` (`seconds`), `remove` (`index`), `move` (`from`, `to`) |
 | `GET /events` | Eventos en vivo (Server-Sent Events): `hello`, `track`, `queue`, `idle`, `skip`, `state`, `log`. Acepta `?token=` |
 
 Ejemplo en PowerShell:

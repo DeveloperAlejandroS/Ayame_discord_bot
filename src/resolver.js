@@ -28,6 +28,7 @@ function lineToTrack(line) {
     title:     title && title !== 'NA' ? title : 'Unknown',
     url:       `https://www.youtube.com/watch?v=${id}`,
     duration:  formatDuration(parseFloat(dur) || 0),
+    durationSec: Math.floor(parseFloat(dur) || 0), // 0 = desconocida o directo
     thumbnail: thumbFor(id, thumb),
   };
 }

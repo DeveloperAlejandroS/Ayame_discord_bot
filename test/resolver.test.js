@@ -20,6 +20,7 @@ test('lineToTrack', () => {
     title: 'Canción 日本',
     url: 'https://www.youtube.com/watch?v=abc123',
     duration: '3:20',
+    durationSec: 200,
     thumbnail: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg',
   });
   assert.equal(r.lineToTrack('NA\tx\t1\tNA'), null);

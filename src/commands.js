@@ -11,8 +11,11 @@ const { reply, COLORS }                       = require('./personality');
 const {
   nowPlayingEmbed, pausedEmbed, addedEmbed,
   playlistEmbed, queueEmbed, errorEmbed,
-  infoEmbed, playerButtons,
+  infoEmbed, playerButtons, linkText,
 } = require('./ui');
+const { guildSettings }                       = require('./settings');
+const { isAdmin, isDJ, canControl, listenersOf, votesNeeded } = require('./permissions');
+const { parseSeek, formatClock }              = require('./timeutil');
 
 /** @type {Map<string, MusicQueue>} guildId → MusicQueue */
 const queues = new Map();
@@ -53,6 +56,45 @@ function voiceGuard(member, q) {
   return null;
 }
 
+function botVoiceChannel(guild, q) {
+  const id = q?.voiceChannelId ?? guild?.members?.me?.voice?.channelId;
+  return id ? guild?.channels?.cache?.get(id) ?? null : null;
+}
+
+/**
+ * voiceGuard + rol DJ. Devuelve { title, text } si no puede, o null.
+ * `allowOwnTrack`: deja pasar si la pista afectada la pidió él.
+ */
+function controlGuard(member, q, guild, { ownTrack = null } = {}) {
+  const v = voiceGuard(member, q);
+  if (v) return { title: 'Not in Voice', text: v };
+  const settings = guildSettings.get(guild.id);
+  if (ownTrack?.requesterId && ownTrack.requesterId === member?.id) return null;
+  if (canControl(member, settings, botVoiceChannel(guild, q))) return null;
+  return { title: 'DJ Only', text: `Only DJs can do that~! 🎧 (rol <@&${settings.djRoleId}>)` };
+}
+
+function denyEmbed(g) { return errorEmbed(g.title, g.text); }
+
+/**
+ * Pide saltar la canción. Salta directo si no hay votación, si quien lo pide
+ * es DJ o pidió la canción, o si con su voto se llega a la mitad de oyentes.
+ * @returns {{ skipped: boolean, votes?: number, needed?: number }}
+ */
+function requestSkip(member, q, guild) {
+  const settings = guildSettings.get(guild.id);
+  const listeners = listenersOf(botVoiceChannel(guild, q));
+  const needed = votesNeeded(listeners.length);
+  const direct = !settings.voteSkip || isDJ(member, settings) ||
+    (q.current?.requesterId && q.current.requesterId === member?.id) || needed <= 1;
+  if (direct) return { skipped: true };
+
+  q.skipVotes.add(member.id);
+  const ids = new Set(listeners.map(m => m.id));
+  const votes = [...q.skipVotes].filter(id => ids.has(id)).length;
+  return { skipped: votes >= needed, votes, needed };
+}
+
 /** Espera a que empiece la siguiente pista (o null si no hay) tras un skip. */
 function skipAndWait(q) {
   if (q.tracks.length === 0 && !q.looping) { q.skip(); return Promise.resolve(null); }
@@ -78,6 +120,7 @@ async function ensureQueue(message, voiceChannel) {
   let queue = getQueue(message.guildId);
   if (!queue) {
     queue = new MusicQueue(message.channel, q => deleteQueue(message.guildId, q));
+    queue.volume = guildSettings.get(message.guildId).volume;
     queues.set(message.guildId, queue);
     try {
       await queue.connect(voiceChannel);
@@ -119,7 +162,7 @@ async function updatePlayerMessage(channel, queue, guildId, paused = false) {
   if (!existing || !queue.current) return;
   try {
     const msg = await channel.messages.fetch(existing.messageId);
-    const embed   = paused ? pausedEmbed(queue.current) : nowPlayingEmbed(queue.current, queue);
+    const embed   = paused ? pausedEmbed(queue.current, queue) : nowPlayingEmbed(queue.current, queue);
     const buttons = playerButtons(paused, queue.looping);
     await msg.edit({ embeds: [embed], components: [buttons] });
   } catch { /* ignore */ }
@@ -151,6 +194,11 @@ async function handleButton(interaction) {
     return interaction.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)], flags: MessageFlags.Ephemeral });
   }
 
+  if (interaction.customId !== 'player_skip') {
+    const deny = controlGuard(member, q, interaction.guild);
+    if (deny) return interaction.reply({ embeds: [denyEmbed(deny)], flags: MessageFlags.Ephemeral });
+  }
+
   await interaction.deferUpdate();
 
   switch (interaction.customId) {
@@ -165,6 +213,14 @@ async function handleButton(interaction) {
       break;
 
     case 'player_skip': {
+      const vote = requestSkip(member, q, interaction.guild);
+      if (!vote.skipped) {
+        await interaction.followUp({
+          embeds: [infoEmbed('🗳️ Vote counted~!', `Skip votes: **${vote.votes}/${vote.needed}**`, 'warning')],
+          flags: MessageFlags.Ephemeral,
+        });
+        break;
+      }
       const nextTrack = await skipAndWait(q);
       if (nextTrack) {
         await sendPlayerMessage(interaction.channel, q, interaction.guildId);
@@ -192,7 +248,7 @@ async function handleButton(interaction) {
 
 async function play(message, args) {
   if (!args.length) {
-    return message.reply({ embeds: [errorEmbed('Missing Input', 'Tell me what to play~! `!play <song or URL>`')] });
+    return message.reply({ embeds: [errorEmbed('Missing Input', `Tell me what to play~! \`${guildSettings.get(message.guildId).prefix}play <song or URL>\``)] });
   }
 
   const voiceChannel = message.member?.voice?.channel;
@@ -216,6 +272,7 @@ async function play(message, args) {
     try {
       const track = await resolveTrack(cleanUrl);
       track.requester = message.author.username;
+      track.requesterId = message.author.id;
       const queue = await ensureQueue(message, voiceChannel);
       await queue.enqueue(track);
 
@@ -243,12 +300,13 @@ async function play(message, args) {
         query,
         shouldShuffle,
         batch => {
-          batch.forEach(t => { t.requester = message.author.username; });
+          batch.forEach(t => { t.requester = message.author.username; t.requesterId = message.author.id; });
           queue.enqueueMany(batch);
         }
       );
 
       firstTrack.requester = message.author.username;
+      firstTrack.requesterId = message.author.id;
       await queue.enqueue(firstTrack);
 
       await msg.edit({ embeds: [playlistEmbed(title, firstTrack, totalEstimate, shouldShuffle)] });
@@ -265,6 +323,7 @@ async function play(message, args) {
   try {
     const track = await resolveTrack(query);
     track.requester = message.author.username;
+      track.requesterId = message.author.id;
     const queue = await ensureQueue(message, voiceChannel);
     await queue.enqueue(track);
 
@@ -290,6 +349,14 @@ async function skip(message) {
   const guardMsg = voiceGuard(message.member, q);
   if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
 
+  const vote = requestSkip(message.member, q, message.guild);
+  if (!vote.skipped) {
+    return message.reply({ embeds: [infoEmbed('🗳️ Vote counted~!', `Skip votes: **${vote.votes}/${vote.needed}** — need ${vote.needed - vote.votes} more~!`, 'warning')] });
+  }
+  return doSkip(message, q);
+}
+
+async function doSkip(message, q) {
   const nextTrack = await skipAndWait(q);
 
   await message.reply({ embeds: [infoEmbed('⏭️ Skipped~!', reply('skip'), 'warning')] });
@@ -301,13 +368,23 @@ async function skip(message) {
   }
 }
 
+// ── !forceskip ────────────────────────────────────────────────────────────────
+
+async function forceSkip(message) {
+  const q = getQueue(message.guildId);
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing to Skip', 'Nothing is playing right now~!')] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  return doSkip(message, q);
+}
+
 // ── !stop ─────────────────────────────────────────────────────────────────────
 
 async function stop(message) {
   const q = getQueue(message.guildId);
   if (!q) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~!')] });
-  const guardMsg = voiceGuard(message.member, q);
-  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
   await clearPlayerMessage(message.channel, message.guildId);
   q.stop();
   deleteQueue(message.guildId, q);
@@ -319,8 +396,8 @@ async function stop(message) {
 async function pause(message) {
   const q = getQueue(message.guildId);
   if (!q?.isPlaying()) return message.reply({ embeds: [errorEmbed('Not Playing', 'Nothing is playing right now~!')] });
-  const guardMsg = voiceGuard(message.member, q);
-  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
   q.pause();
   await updatePlayerMessage(message.channel, q, message.guildId, true);
   return message.reply({ embeds: [infoEmbed('⏸️ Paused~!', reply('pause'), 'warning')] });
@@ -331,8 +408,8 @@ async function pause(message) {
 async function resume(message) {
   const q = getQueue(message.guildId);
   if (!q?.isPaused()) return message.reply({ embeds: [errorEmbed('Not Paused', 'Playback isn\'t paused~!')] });
-  const guardMsg = voiceGuard(message.member, q);
-  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
   q.resume();
   await updatePlayerMessage(message.channel, q, message.guildId, false);
   return message.reply({ embeds: [infoEmbed('▶️ Resumed~!', reply('resume'), 'success')] });
@@ -351,8 +428,8 @@ function showQueue(message) {
 async function loop(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing to loop~!')] });
-  const guardMsg = voiceGuard(message.member, q);
-  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
   q.looping = !q.looping;
   await updatePlayerMessage(message.channel, q, message.guildId, q.isPaused());
   return message.reply({
@@ -371,8 +448,8 @@ function shuffle(message) {
   if (!q?.tracks?.length || q.tracks.length < 2) {
     return message.reply({ embeds: [errorEmbed('Not Enough Songs', 'I need at least 2 songs in the queue to shuffle~! 🥺')] });
   }
-  const guardMsg = voiceGuard(message.member, q);
-  if (guardMsg) return message.reply({ embeds: [errorEmbed('Not in Voice', guardMsg)] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
   q.shuffle(shuffleArray);
   return message.reply({ embeds: [infoEmbed('🔀 Shuffled~!', `Mixed up ${q.tracks.length} songs in the queue~! 💕`, 'success')] });
 }
@@ -385,9 +462,175 @@ function nowPlaying(message) {
   return message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: [playerButtons(q.isPaused(), q.looping)] });
 }
 
+// ── !volume ───────────────────────────────────────────────────────────────────
+
+async function volume(message, args) {
+  const q = getQueue(message.guildId);
+  const settings = guildSettings.get(message.guildId);
+  if (!args.length) {
+    const current = q?.volume ?? settings.volume;
+    return message.reply({ embeds: [infoEmbed('🔊 Volume', `Volume is at **${current}%**~ (0-200)`)] });
+  }
+  const value = Number.parseInt(args[0], 10);
+  if (!Number.isFinite(value) || value < 0 || value > 200) {
+    return message.reply({ embeds: [errorEmbed('Invalid Volume', `Use a number from 0 to 200~! \`${settings.prefix}volume 80\``)] });
+  }
+  if (q) {
+    const deny = controlGuard(message.member, q, message.guild);
+    if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+    q.setVolume(value);
+  } else if (settings.djRoleId && !isDJ(message.member, settings)) {
+    return message.reply({ embeds: [errorEmbed('DJ Only', `Only DJs can do that~! 🎧 (rol <@&${settings.djRoleId}>)`)] });
+  }
+  guildSettings.set(message.guildId, { volume: value });
+  const icon = value === 0 ? '🔇' : value < 50 ? '🔈' : value <= 100 ? '🔉' : '🔊';
+  return message.reply({ embeds: [infoEmbed(`${icon} Volume ${value}%`, q?.current ? 'Hai~! Adjusting the volume~ 🎚️' : 'Saved for the next songs~! 🌸', 'success')] });
+}
+
+// ── !seek / !replay ───────────────────────────────────────────────────────────
+
+async function seekTo(message, q, target) {
+  q.restartAt(target);
+  await updatePlayerMessage(message.channel, q, message.guildId, q.isPaused());
+}
+
+async function seek(message, args) {
+  const q = getQueue(message.guildId);
+  const { prefix } = guildSettings.get(message.guildId);
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
+  const deny = controlGuard(message.member, q, message.guild, { ownTrack: q.current });
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+
+  const parsed = parseSeek(args[0]);
+  if (!parsed) {
+    return message.reply({ embeds: [errorEmbed('Invalid Time', `Try \`${prefix}seek 1:30\`, \`${prefix}seek 90\` or \`${prefix}seek +15\`~!`)] });
+  }
+  const total = q.current.durationSec || 0;
+  if (!total) return message.reply({ embeds: [errorEmbed('Can\'t Seek', 'I can\'t seek in this one (live or unknown length)~ 🥺')] });
+
+  let target = parsed.relative ? q.positionSec + parsed.seconds : parsed.seconds;
+  target = Math.max(0, Math.floor(target));
+  if (target >= total) {
+    return message.reply({ embeds: [errorEmbed('Too Far', `This song is only \`${formatClock(total)}\` long~!`)] });
+  }
+  await seekTo(message, q, target);
+  return message.reply({ embeds: [infoEmbed('⏩ Seeked~!', `Jumping to \`${formatClock(target)} / ${formatClock(total)}\`~ 🎵`, 'success')] });
+}
+
+async function replay(message) {
+  const q = getQueue(message.guildId);
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
+  const deny = controlGuard(message.member, q, message.guild, { ownTrack: q.current });
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  await seekTo(message, q, 0);
+  return message.reply({ embeds: [infoEmbed('⏮️ From the top~!', 'Playing it again from the start~! 🌸', 'success')] });
+}
+
+// ── !remove / !move / !clear ─────────────────────────────────────────────────
+
+function parsePosition(arg) {
+  const n = Number.parseInt(arg, 10);
+  return Number.isFinite(n) && String(n) === String(arg).trim() ? n : null;
+}
+
+function remove(message, args) {
+  const q = getQueue(message.guildId);
+  const { prefix } = guildSettings.get(message.guildId);
+  if (!q?.tracks.length) return message.reply({ embeds: [errorEmbed('Queue Empty', reply('queueEmpty'))] });
+  const pos = parsePosition(args[0]);
+  if (pos === null || pos < 1 || pos > q.tracks.length) {
+    return message.reply({ embeds: [errorEmbed('Invalid Position', `Use a number from 1 to ${q.tracks.length} (see \`${prefix}queue\`)~!`)] });
+  }
+  const deny = controlGuard(message.member, q, message.guild, { ownTrack: q.tracks[pos - 1] });
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  const track = q.remove(pos);
+  return message.reply({ embeds: [infoEmbed('🗑️ Removed~!', `[${linkText(track.title)}](${track.url}) is out of the queue~`, 'warning')] });
+}
+
+function move(message, args) {
+  const q = getQueue(message.guildId);
+  const { prefix } = guildSettings.get(message.guildId);
+  if (!q?.tracks.length || q.tracks.length < 2) {
+    return message.reply({ embeds: [errorEmbed('Not Enough Songs', 'I need at least 2 songs in the queue to move them~! 🥺')] });
+  }
+  const from = parsePosition(args[0]);
+  const to   = parsePosition(args[1]);
+  const n = q.tracks.length;
+  if (from === null || to === null || from < 1 || to < 1 || from > n || to > n) {
+    return message.reply({ embeds: [errorEmbed('Invalid Position', `Use \`${prefix}move <from> <to>\` with numbers from 1 to ${n}~!`)] });
+  }
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  const track = q.move(from, to);
+  return message.reply({ embeds: [infoEmbed('↕️ Moved~!', `[${linkText(track.title)}](${track.url}) is now **#${to}**~`, 'success')] });
+}
+
+function clear(message) {
+  const q = getQueue(message.guildId);
+  if (!q?.tracks.length) return message.reply({ embeds: [errorEmbed('Queue Empty', reply('queueEmpty'))] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  const count = q.clear();
+  return message.reply({ embeds: [infoEmbed('🧹 Queue Cleared~!', `Removed ${count} song${count !== 1 ? 's' : ''}~ The current one keeps playing! 🎵`, 'warning')] });
+}
+
+// ── Ajustes del servidor: !prefix, !dj, !voteskip ─────────────────────────────
+
+const ADMIN_ONLY = errorEmbed('Admins Only', 'You need the **Manage Server** permission for that~! 🛡️');
+
+function prefixCmd(message, args) {
+  const { prefix } = guildSettings.get(message.guildId);
+  if (!args.length) {
+    return message.reply({ embeds: [infoEmbed('⌨️ Prefix', `My prefix here is \`${prefix}\`~ Change it with \`${prefix}prefix <new>\``)] });
+  }
+  if (!isAdmin(message.member)) return message.reply({ embeds: [ADMIN_ONLY] });
+  const next = args[0];
+  if (args.length > 1 || next.length > 5 || /[\s`]/.test(next)) {
+    return message.reply({ embeds: [errorEmbed('Invalid Prefix', 'Use 1 to 5 characters, without spaces or backticks~!')] });
+  }
+  guildSettings.set(message.guildId, { prefix: next });
+  return message.reply({ embeds: [infoEmbed('⌨️ Prefix Changed~!', `From now on use \`${next}play\`, \`${next}help\`... 🌸`, 'success')] });
+}
+
+function dj(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  if (!args.length) {
+    return message.reply({ embeds: [infoEmbed('🎧 DJ Role', settings.djRoleId
+      ? `DJ role: <@&${settings.djRoleId}>. Only DJs (and admins) can use stop, volume, seek, move, clear...\nTurn it off with \`${settings.prefix}dj off\``
+      : `No DJ role: everyone in my voice channel can control the music~\nSet one with \`${settings.prefix}dj @role\``)] });
+  }
+  if (!isAdmin(message.member)) return message.reply({ embeds: [ADMIN_ONLY] });
+  if (/^(off|none|no)$/i.test(args[0])) {
+    guildSettings.set(message.guildId, { djRoleId: null });
+    return message.reply({ embeds: [infoEmbed('🎧 DJ Role Off', 'Everyone in my voice channel can control the music again~! 💕', 'success')] });
+  }
+  const id = message.mentions?.roles?.first()?.id ?? args[0].replace(/\D/g, '');
+  const role = id && message.guild.roles.cache.get(id);
+  if (!role) return message.reply({ embeds: [errorEmbed('Role Not Found', `Mention a role~! \`${settings.prefix}dj @DJ\``)] });
+  guildSettings.set(message.guildId, { djRoleId: role.id });
+  return message.reply({ embeds: [infoEmbed('🎧 DJ Role Set~!', `<@&${role.id}> can now control the music~ 🎶`, 'success')] });
+}
+
+function voteskip(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  if (!args.length) {
+    return message.reply({ embeds: [infoEmbed('🗳️ Vote Skip', settings.voteSkip
+      ? `ON: with 3+ listeners, \`${settings.prefix}skip\` needs half of them~ DJs and whoever asked for the song skip directly.`
+      : 'OFF: anyone in my voice channel can skip~')] });
+  }
+  if (!isDJ(message.member, settings)) return message.reply({ embeds: [ADMIN_ONLY] });
+  const on = /^(on|si|sí|yes|true|1)$/i.test(args[0]);
+  const off = /^(off|no|false|0)$/i.test(args[0]);
+  if (!on && !off) return message.reply({ embeds: [errorEmbed('On or Off?', `\`${settings.prefix}voteskip on\` or \`${settings.prefix}voteskip off\`~`)] });
+  guildSettings.set(message.guildId, { voteSkip: on });
+  return message.reply({ embeds: [infoEmbed(`🗳️ Vote Skip ${on ? 'ON' : 'OFF'}`, on ? 'Skips now need votes when 3+ people are listening~' : 'Anyone can skip now~', 'success')] });
+}
+
 // ── !help ─────────────────────────────────────────────────────────────────────
 
 function help(message) {
+  const p = guildSettings.get(message.guildId).prefix;
+  const c = (cmd, desc) => `\`${p}${cmd}\` ${desc}`;
   return message.reply({
     embeds: [
       new EmbedBuilder()
@@ -395,18 +638,34 @@ function help(message) {
         .setAuthor({ name: '🌸 Ayame — Commands' })
         .setDescription('Hai~! Here\'s everything I can do for you! 💕')
         .addFields(
-          { name: '`!play <song / URL / playlist>`', value: 'Play a song or entire playlist 🎵' },
-          { name: '`!play <playlist URL> shuffle`',  value: 'Shuffle a playlist 🔀' },
-          { name: '`!skip`',    value: 'Skip the current song ⏭️' },
-          { name: '`!stop`',    value: 'Stop and leave the channel ⏹️' },
-          { name: '`!pause`',   value: 'Pause playback ⏸️' },
-          { name: '`!resume`',  value: 'Resume playback ▶️' },
-          { name: '`!queue`',   value: 'Show the current queue 📋' },
-          { name: '`!loop`',    value: 'Toggle song loop 🔁' },
-          { name: '`!shuffle`', value: 'Shuffle the songs in the queue 🔀' },
-          { name: '`!np`',      value: 'Show now playing with controls 🎶' },
-          { name: '`!freegames`',  value: 'Show free games on Epic & more 🆓' },
-          { name: '`!deals`',      value: 'Show top 10 game deals right now 🔥' },
+          { name: '🎵 Music', value: [
+            c('play <song / URL / playlist>', 'play or add to the queue'),
+            c('play <playlist> shuffle', 'load a playlist shuffled'),
+            c('pause', '/ ') + c('resume', ''),
+            c('skip', 'skip (votes with 3+ listeners)') + ' · ' + c('forceskip', 'DJ'),
+            c('stop', 'stop and leave'),
+            c('np', 'now playing with buttons'),
+            c('volume [0-200]', 'show or set the volume'),
+            c('seek <1:30 | 90 | +15 | -10>', 'jump in the song'),
+            c('replay', 'restart the song'),
+            c('loop', 'loop the current song'),
+          ].join('\n') },
+          { name: '📋 Queue', value: [
+            c('queue', 'show the queue'),
+            c('shuffle', 'shuffle it'),
+            c('remove <n>', 'remove song #n'),
+            c('move <from> <to>', 'move a song'),
+            c('clear', 'empty the queue (keeps the current song)'),
+          ].join('\n') },
+          { name: '🎮 Games', value: [
+            c('freegames', 'free games on Epic & more'),
+            c('deals', 'top 10 game deals'),
+          ].join('\n') },
+          { name: '⚙️ Server (admins)', value: [
+            c('prefix [new]', 'show or change my prefix'),
+            c('dj [@role | off]', 'DJ role for the controls'),
+            c('voteskip [on | off]', 'vote to skip'),
+          ].join('\n') },
         )
         .setFooter({ text: 'You can also use the buttons on the player! 🎀' }),
     ],
@@ -414,6 +673,7 @@ function help(message) {
 }
 
 module.exports = {
-  play, skip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
+  play, skip, forceSkip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
+  volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
   handleButton, getQueue, allQueues, getLastTextChannelId,
 };
