@@ -174,9 +174,15 @@ setInterval(async () => {
   }
 }, 500);
 
-// ── Apagado limpio (el launcher envía SIGTERM al parar) ───────────────────────
+// ── Apagado limpio ────────────────────────────────────────────────────────────
+// Linux: el launcher envía SIGTERM. Windows no tiene SIGTERM entre procesos, así
+// que el launcher escribe "shutdown" en la entrada estándar del bot. Si esa
+// entrada se cierra es que el launcher murió, y el bot también se apaga.
 
+let shuttingDown = false;
 function shutdown(signal) {
+  if (shuttingDown) return; // npm puede reenviar la misma señal
+  shuttingDown = true;
   console.log(`[Shutdown] ${signal} recibido, saliendo de los canales de voz...`);
   for (const guild of client.guilds.cache.values()) {
     try { getQueue(guild.id)?.stop(); } catch {}
@@ -187,4 +193,15 @@ function shutdown(signal) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT',  () => shutdown('SIGINT'));
 
-client.login(process.env.DISCORD_TOKEN);
+if (process.env.AYAME_LAUNCHER === '1') {
+  require('readline').createInterface({ input: process.stdin })
+    .on('line', line => { if (line.trim() === 'shutdown') shutdown('Stop del launcher'); })
+    .on('close', () => shutdown('Cierre del launcher'));
+}
+
+// Sin sesión el bot no sirve de nada: se sale para que el launcher lo muestre.
+client.login(process.env.DISCORD_TOKEN).catch(err => {
+  if (shuttingDown) return;
+  console.error('❌ No se pudo iniciar sesión en Discord:', err.message);
+  process.exit(1);
+});

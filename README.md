@@ -6,9 +6,9 @@ Se puede usar solo o con [Ayame Launcher](https://github.com/DeveloperAlejandroS
 ## Requisitos
 
 - **Node.js 22.12 o superior** (lo exige `@discordjs/voice` 0.19)
-- **ffmpeg** en el PATH (`sudo apt install ffmpeg`)
+- **ffmpeg** en el PATH (`sudo apt install ffmpeg`; en Windows, `winget install yt-dlp.FFmpeg`)
 - **yt-dlp** actualizado. Cualquiera de estas opciones:
-  - del sistema: `pipx install yt-dlp` (o `pip install -U yt-dlp`), o
+  - del sistema: `pipx install yt-dlp` (o `pip install -U yt-dlp`; en Windows, `winget install yt-dlp.yt-dlp`), o
   - en la carpeta del bot: `npm run download-ytdlp`, o
   - una ruta propia con `YTDLP_PATH` en `.env`
 
@@ -63,4 +63,5 @@ src/
 El launcher escribe la búsqueda en `.play-trigger` dentro de la carpeta del bot y lee los
 logs del proceso. El bot imprime líneas `[AYAME:TRACK]`, `[AYAME:QUEUE]`, `[AYAME:IDLE]` y
 `[AYAME:SKIP]` (JSON) para que el launcher muestre la canción actual, la cola y las estadísticas.
-Al pulsar Stop, el launcher envía `SIGTERM` y el bot sale de los canales de voz antes de cerrar.
+Al pulsar Stop, el bot sale de los canales de voz antes de cerrar: en Linux el launcher envía
+`SIGTERM` y en Windows escribe `shutdown` en la entrada estándar (solo con `AYAME_LAUNCHER=1`).
