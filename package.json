@@ -5,8 +5,8 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "nodemon src/index.js",
-    "download-ytdlp": "node -e \"const Y = require('yt-dlp-wrap').default; Y.downloadFromGithub('./yt-dlp').then(() => require('fs').chmodSync('./yt-dlp', 0o755))\""
+    "dev": "node --watch src/index.js",
+    "download-ytdlp": "node -e \"const Y = require('yt-dlp-wrap').default; const f = process.platform === 'win32' ? './yt-dlp.exe' : './yt-dlp'; Y.downloadFromGithub(f).then(() => require('fs').chmodSync(f, 0o755))\""
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",
@@ -14,9 +14,6 @@
     "dotenv": "^16.6.1",
     "opusscript": "^0.0.8",
     "yt-dlp-wrap": "^2.3.12"
-  },
-  "devDependencies": {
-    "nodemon": "^3.1.14"
   },
   "engines": {
     "node": ">=22.12.0"
