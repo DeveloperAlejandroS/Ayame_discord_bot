@@ -2,7 +2,9 @@
 
 // Global EPIPE guard
 process.on('uncaughtException', err => {
-  if (err.code === 'EPIPE') return;
+  if (err.code === 'EPIPE') return;          // normal pipe close on skip/stop
+  if (err.code === 10008) return;            // Discord unknown message — already deleted
+  if (err.status === 404) return;            // Discord 404s are non-fatal
   console.error('[Uncaught Exception]', err);
 });
 
@@ -12,8 +14,8 @@ const { setRandomStatus, NAME }             = require('./personality');
 const { handleFreeGames, handleDeals }       = require('./games');
 const {
   play, skip, stop, pause, resume,
-  showQueue, loop, nowPlaying, help,
-  handleButton, getQueue,
+  showQueue, loop, shuffle, nowPlaying, help,
+  handleButton,
 } = require('./commands');
 
 const PREFIX = '!';
@@ -31,6 +33,7 @@ const COMMANDS = {
   play, skip, stop, pause, resume,
   queue:      showQueue,
   loop,
+  shuffle,
   np:         nowPlaying,
   nowplaying: nowPlaying,
   help,
@@ -66,12 +69,6 @@ client.on(Events.MessageCreate, async (message) => {
       return; // don't pass commands to chat handler
     }
   }
-
-  // ── AI chat ─────────────────────────────────────────────────────────────────
-  // Pass current track so Ayame is aware of what's playing
-  const queue        = getQueue(message.guildId);
-  const currentTrack = queue?.current ?? null;
-  await handleChat(message, currentTrack).catch(err => console.error('[Chat]', err.message));
 });
 
 // ── Button interactions ───────────────────────────────────────────────────────
@@ -95,5 +92,41 @@ if (!process.env.DISCORD_TOKEN) {
   console.error('❌ DISCORD_TOKEN is missing.');
   process.exit(1);
 }
+
+// ── Launcher play trigger watcher ─────────────────────────────────────────────
+const fs   = require('fs');
+const path = require('path');
+// The launcher writes this file in the bot folder (where `npm start` runs).
+const TRIGGER = path.join(process.cwd(), '.play-trigger');
+
+setInterval(async () => {
+  if (!client.isReady() || !fs.existsSync(TRIGGER)) return;
+  try {
+    const query = fs.readFileSync(TRIGGER, 'utf8').trim();
+    fs.unlinkSync(TRIGGER);
+    if (!query) return;
+    console.log(`[Launcher] Play trigger: ${query}`);
+    // Find first guild with active voice + text channel
+    for (const guild of client.guilds.cache.values()) {
+      const voiceChannel = guild.voiceStates.cache.get(client.user.id)?.channel
+        ?? guild.channels.cache.find(c => c.type === 2 && c.members.size > 0);
+      const textChannel  = guild.channels.cache.find(c => c.type === 0 && c.permissionsFor(guild.members.me).has('SendMessages'));
+      if (voiceChannel && textChannel) {
+        const fakeMsg = {
+          guildId: guild.id,
+          guild,
+          channel: textChannel,
+          author: { username: 'Launcher', bot: false },
+          member: { voice: { channel: voiceChannel } },
+          reply: (d) => textChannel.send(d).catch(() => {}),
+        };
+        await play(fakeMsg, query.split(' ')).catch(e => console.error('[Launcher play]', e.message));
+        break;
+      }
+    }
+  } catch (err) {
+    console.error('[Trigger]', err.message);
+  }
+}, 500);
 
 client.login(process.env.DISCORD_TOKEN);
