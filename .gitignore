@@ -1,3 +1,7 @@
 node_modules/
 .env
 .play-trigger
+
+# yt-dlp se instala en el sistema o con `npm run download-ytdlp`
+yt-dlp
+yt-dlp.exe

@@ -1,14 +1,9 @@
 'use strict';
 
-const playdl = require('play-dl');
+const { spawn } = require('child_process');
+const { YTDLP } = require('./ytdlp');
 
-(async () => {
-  await playdl.getFreeClientID()
-    .then(id => playdl.setToken({ soundcloud: { client_id: id } }))
-    .catch(() => {});
-})();
-
-const YT_URL_REGEX   = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be)\/.+/;
+const YT_URL_REGEX   = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/.+/;
 const PLAYLIST_REGEX = /[?&]list=([a-zA-Z0-9_-]+)/;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -20,13 +15,45 @@ function formatDuration(seconds) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-function videoToTrack(v) {
+function thumbFor(id, thumb) {
+  if (thumb && thumb !== 'NA' && thumb.startsWith('http')) return thumb;
+  return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+}
+
+/** Convierte una línea "id\ttitle\tduration\tthumbnail" de yt-dlp --print en un track. */
+function lineToTrack(line) {
+  const [id, title, dur, thumb] = line.split('\t');
+  if (!id || id === 'NA') return null;
   return {
-    title:     v.title ?? 'Unknown',
-    url:       `https://www.youtube.com/watch?v=${v.id}`,
-    duration:  formatDuration(v.durationInSec),
-    thumbnail: v.thumbnails?.at(-1)?.url ?? '',
+    title:     title && title !== 'NA' ? title : 'Unknown',
+    url:       `https://www.youtube.com/watch?v=${id}`,
+    duration:  formatDuration(parseFloat(dur) || 0),
+    thumbnail: thumbFor(id, thumb),
   };
+}
+
+const PRINT_FMT = '%(id)s\t%(title)s\t%(duration)s\t%(thumbnail)s';
+
+/**
+ * Ejecuta yt-dlp y devuelve las líneas de stdout.
+ * @param {string[]} args
+ * @param {number} timeoutMs
+ */
+function runYtdlp(args, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(YTDLP, args);
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { proc.kill('SIGKILL'); reject(new Error('yt-dlp timeout')); }, timeoutMs);
+    proc.stdout.on('data', d => { out += d.toString(); });
+    proc.stderr.on('data', d => { err += d.toString(); });
+    proc.on('error', e => { clearTimeout(timer); reject(e); });
+    proc.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0 && !out.trim()) return reject(new Error(err.trim().split('\n').pop() || `yt-dlp exit ${code}`));
+      resolve(out.split('\n').filter(l => l.trim()));
+    });
+  });
 }
 
 /** Fisher-Yates shuffle — in-place, O(n) */
@@ -41,99 +68,56 @@ function shuffle(arr) {
 // ── Single track ──────────────────────────────────────────────────────────────
 
 async function resolveTrack(query) {
-  if (YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query)) {
-    const info = await playdl.video_info(query);
-    const v    = info.video_details;
-    const track = {
-      title:     v.title ?? 'Unknown',
-      url:       `https://www.youtube.com/watch?v=${v.id}`,
-      duration:  formatDuration(v.durationInSec),
-      thumbnail: v.thumbnails?.at(-1)?.url ?? '',
-    };
-    console.log('[Resolver] Direct URL:', track.title);
-    return track;
-  }
-
-  const results = await playdl.search(query, { source: { youtube: 'video' }, limit: 1 });
-  if (!results.length) throw new Error('No results found for that query.');
-  const track = videoToTrack(results[0]);
-  console.log('[Resolver] Found:', track.title);
+  const isUrl  = YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query);
+  const target = isUrl ? query : `ytsearch1:${query}`;
+  const lines  = await runYtdlp([
+    '--no-playlist', '--flat-playlist', '--no-warnings',
+    '--print', PRINT_FMT,
+    '--', target,
+  ]);
+  const track = lines.map(lineToTrack).find(Boolean);
+  if (!track) throw new Error('No results found for that query.');
+  console.log(isUrl ? '[Resolver] Direct URL:' : '[Resolver] Found:', track.title);
   return track;
 }
 
-// ── Playlist (lazy) ───────────────────────────────────────────────────────────
+// ── Playlist ──────────────────────────────────────────────────────────────────
+
+const PLAYLIST_FMT = PRINT_FMT + '\t%(playlist_title)s';
+const PLAYLIST_CAP = 1000;
 
 /**
- * Fetches playlist info + first page of videos immediately.
- * Returns the first track right away, then streams the rest
- * into the queue in the background via the `onBatch` callback.
- *
- * @param {string}   url
- * @param {boolean}  shouldShuffle
- * @param {(tracks: object[]) => void} onBatch  — called with each batch of tracks as they load
- * @returns {Promise<{ firstTrack: object, title: string, totalEstimate: number }>}
+ * Lista las entradas de una playlist con yt-dlp (--flat-playlist, sin descargar).
+ * El título de la playlist viene en la 5.ª columna de cada línea.
  */
-/**
- * Fetch playlist entries using yt-dlp (more reliable than play-dl for playlists).
- * Streams entries line by line via --print so we get them as they arrive.
- */
-function fetchPlaylistWithYtdlp(url) {
-  const { spawn } = require('child_process');
-  const fs = require('fs');
-  const path = require('path');
+async function fetchPlaylistWithYtdlp(url) {
+  const lines = await runYtdlp([
+    '--flat-playlist', '--no-warnings',
+    '--playlist-end', String(PLAYLIST_CAP),
+    '--print', PLAYLIST_FMT,
+    '--', url,
+  ], 120_000);
 
-  const binaryName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-  const binaryPath = [
-    path.join(process.cwd(), binaryName),
-    path.join(__dirname, '..', binaryName),
-  ].find(p => fs.existsSync(p));
-
-  if (!binaryPath) throw new Error('yt-dlp binary not found.');
-
-  return new Promise((resolve, reject) => {
-    const proc = spawn(binaryPath, [
-      url,
-      '--flat-playlist',          // don't download, just list entries
-      '--print', '%(id)s\t%(title)s\t%(duration)s\t%(thumbnail)s',
-      '--no-warnings',
-      '--playlist-end', '1000',   // safety cap
-    ]);
-
-    const entries = [];
-    let title = 'Unknown Playlist';
-    let buffer = '';
-
-    proc.stdout.on('data', chunk => {
-      buffer += chunk.toString();
-      const lines = buffer.split('\n');
-      buffer = lines.pop(); // keep incomplete last line
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const [id, t, dur, thumb] = line.split('\t');
-        if (!id) continue;
-        entries.push({
-          title:     t ?? 'Unknown',
-          url:       `https://www.youtube.com/watch?v=${id}`,
-          duration:  formatDuration(parseInt(dur) || 0),
-          thumbnail: thumb ?? '',
-        });
-      }
-    });
-
-    proc.stderr.on('data', d => {
-      const msg = d.toString().trim();
-      // Extract playlist title from yt-dlp stderr if available
-      const m = msg.match(/\[download\] Downloading playlist: (.+)/);
-      if (m) title = m[1];
-      if (msg && !msg.startsWith('WARNING')) console.error('[yt-dlp playlist]', msg);
-    });
-
-    proc.on('close', () => resolve({ entries, title }));
-    proc.on('error', reject);
-  });
+  let title = 'Unknown Playlist';
+  const entries = [];
+  for (const line of lines) {
+    const track = lineToTrack(line);
+    if (!track) continue;
+    const plTitle = line.split('\t')[4];
+    if (plTitle && plTitle !== 'NA') title = plTitle;
+    entries.push(track);
+  }
+  return { entries, title };
 }
 
+/**
+ * Devuelve el primer track enseguida y encola el resto en lotes en segundo plano
+ * mediante `onBatch`.
+ * @param {string}   url
+ * @param {boolean}  shouldShuffle
+ * @param {(tracks: object[]) => void} onBatch
+ * @returns {Promise<{ firstTrack: object, title: string, totalEstimate: number }>}
+ */
 async function resolvePlaylistLazy(url, shouldShuffle, onBatch) {
   console.log('[Resolver] Fetching playlist with yt-dlp:', url);
 
@@ -148,7 +132,6 @@ async function resolvePlaylistLazy(url, shouldShuffle, onBatch) {
 
   console.log(`[Resolver] Playlist: "${title}" — ${entries.length} tracks — first: ${firstTrack.title}`);
 
-  // Queue remaining tracks in background in batches to avoid blocking
   if (rest.length > 0) {
     setImmediate(() => {
       const BATCH = 50;
@@ -162,8 +145,8 @@ async function resolvePlaylistLazy(url, shouldShuffle, onBatch) {
   return { firstTrack, title, totalEstimate: entries.length };
 }
 
-// YouTube Radio/Mix playlists (RD..., RDMM, start_radio) are auto-generated
-// and not supported by play-dl — detect and reject them early
+// Las playlists Radio/Mix de YouTube (RD..., RDMM, start_radio) son infinitas y
+// autogeneradas: solo reproducimos el vídeo del enlace.
 const RADIO_PLAYLIST_REGEX = /[?&]list=(RD|RDMM|RDEM|FL)[a-zA-Z0-9_-]*/;
 
 function isPlaylistUrl(query) {
@@ -175,6 +158,17 @@ function isPlaylistUrl(query) {
 
 function isRadioUrl(query) {
   return YT_URL_REGEX.test(query) && RADIO_PLAYLIST_REGEX.test(query);
+}
+
+/** Quita list/start_radio/index de una URL de Radio/Mix y deja solo el vídeo. */
+function cleanRadioUrl(query) {
+  try {
+    const u = new URL(/^https?:\/\//.test(query) ? query : `https://${query}`);
+    for (const k of ['list', 'start_radio', 'index', 'pp']) u.searchParams.delete(k);
+    return u.toString();
+  } catch {
+    return query;
+  }
 }
 
 /** Detect shuffle flag — accepts "!play <url> shuffle" or "!play shuffle <url>" */
@@ -190,6 +184,7 @@ module.exports = {
   resolvePlaylistLazy,
   isPlaylistUrl,
   isRadioUrl,
+  cleanRadioUrl,
   extractShuffleFlag,
   formatDuration,
   shuffle,

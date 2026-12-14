@@ -11,19 +11,7 @@ const {
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
-const path = require('path');
-const fs = require('fs');
-
-// ── yt-dlp binary ─────────────────────────────────────────────────────────────
-
-const binaryName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-const binaryPath = [
-  path.join(process.cwd(), binaryName),
-  path.join(__dirname, '..', binaryName),
-].find(p => fs.existsSync(p));
-
-if (!binaryPath) console.error('[yt-dlp] ❌ Binary not found!');
-else console.log('[yt-dlp] ✅ Found binary at:', binaryPath);
+const { YTDLP } = require('./ytdlp');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -35,7 +23,7 @@ function silentKill(proc) {
 }
 
 function createYtdlpStream(url) {
-  const ytdlp = spawn(binaryPath, [url, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-']);
+  const ytdlp = spawn(YTDLP, [url, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-']);
   const ffmpeg = spawn('ffmpeg', [
     '-i', 'pipe:0', '-vn',
     '-acodec', 'libopus', '-f', 'webm',
