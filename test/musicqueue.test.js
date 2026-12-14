@@ -18,13 +18,12 @@ function queueWith(n) {
   return q;
 }
 
-test('ffmpegArgs: seek antes de la entrada y volumen como filtro', () => {
+test('ffmpegArgs: seek antes de la entrada y salida PCM', () => {
   const base = MusicQueue.ffmpegArgs();
   assert.equal(base.includes('-ss'), false);
-  assert.equal(base.includes('-af'), false);
-  const a = MusicQueue.ffmpegArgs({ seekSec: 90, volume: 50 });
+  assert.deepEqual(base.slice(base.indexOf('-f'), base.indexOf('-f') + 2), ['-f', 's16le']);
+  const a = MusicQueue.ffmpegArgs({ seekSec: 90 });
   assert.deepEqual(a.slice(0, 4), ['-ss', '90', '-i', 'pipe:0']);
-  assert.equal(a[a.indexOf('-af') + 1], 'volume=0.50');
 });
 
 test('remove, move y clear', () => {

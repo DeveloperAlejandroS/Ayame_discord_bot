@@ -25,21 +25,44 @@ function silentKill(proc, kill = p => p.kill('SIGKILL')) {
 }
 
 /**
- * Argumentos de ffmpeg. ffmpeg ya recodifica a Opus, así que el volumen y el
- * punto de inicio no cuestan nada extra.
- * @param {{ seekSec?: number, volume?: number }} opts
+ * Argumentos de ffmpeg. Sale PCM crudo: el volumen se aplica después, al
+ * vuelo, sin reabrir la canción.
+ * @param {{ seekSec?: number }} opts
  */
-function ffmpegArgs({ seekSec = 0, volume = 100 } = {}) {
+function ffmpegArgs({ seekSec = 0 } = {}) {
   const args = [];
   if (seekSec > 0) args.push('-ss', String(seekSec)); // con entrada por tubería, ffmpeg descarta hasta ahí
-  args.push('-i', 'pipe:0', '-vn');
-  if (volume !== 100) args.push('-af', `volume=${(volume / 100).toFixed(2)}`);
   args.push(
-    '-acodec', 'libopus', '-f', 'webm',
-    '-ar', '48000', '-ac', '2', '-b:a', '128k',
+    '-i', 'pipe:0', '-vn',
+    '-f', 's16le', '-ar', '48000', '-ac', '2',
     '-loglevel', 'error', 'pipe:1',
   );
   return args;
+}
+
+/** Crea un recurso de audio con volumen ajustable. */
+function makeResource(stream, volumePercent) {
+  const resource = createAudioResource(stream, { inputType: StreamType.Raw, inlineVolume: true });
+  resource.volume?.setVolume(volumePercent / 100);
+  return resource;
+}
+
+/**
+ * Espera a que el recurso tenga audio listo, sin consumirlo.
+ * @returns {Promise<boolean>} false si el stream terminó o no llegó a tiempo
+ */
+function waitForAudio(resource, timeoutMs = 30_000) {
+  return new Promise(resolve => {
+    const started = Date.now();
+    const check = () => {
+      const ps = resource.playStream;
+      if (ps.destroyed || ps.readableEnded) return resolve(false);
+      if (ps.readableLength > 0) return resolve(true);
+      if (Date.now() - started > timeoutMs) return resolve(false);
+      setTimeout(check, 50);
+    };
+    check();
+  });
 }
 
 function createYtdlpStream(url, opts = {}) {
@@ -77,7 +100,6 @@ function createYtdlpStream(url, opts = {}) {
 
   return {
     stream: ffmpeg.stdout,
-    type: StreamType.WebmOpus, // ffmpeg ya entrega Opus en WebM: sin recodificar
     kill: () => { killed = true; silentKill(ytdlp, killYtdlp); silentKill(ffmpeg); },
     getYtdlpError: () => ytdlpErr,
   };
@@ -129,6 +151,8 @@ class MusicQueue extends EventEmitter {
     this.volume         = 100;  // % (0-200), se aplica en ffmpeg
     this._offsetMs      = 0;    // dónde empezó el stream actual (seek)
     this.skipVotes      = new Set();
+    this._restartSeq    = 0;    // invalida reinicios viejos (seek tras seek)
+    this._pending       = null; // reinicio preparado mientras está en pausa
 
     this.player.on(AudioPlayerStatus.Idle,    () => this._onIdle());
     this.player.on(AudioPlayerStatus.Playing, () => this._clearIdleTimer());
@@ -297,10 +321,10 @@ class MusicQueue extends EventEmitter {
       console.log('[Stream]', this.current.title);
       this._offsetMs = 0;
       this.skipVotes.clear();
-      const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url, { volume: this.volume });
+      const { stream, kill, getYtdlpError } = createYtdlpStream(this.current.url);
       this._killStream = kill;
       this._getError   = getYtdlpError;
-      this._resource   = createAudioResource(stream, { inputType: type, inlineVolume: false });
+      this._resource   = makeResource(stream, this.volume);
       this.player.play(this._resource);
       this._reportTrack();
       this.emit('trackStart', this.current);
@@ -316,40 +340,62 @@ class MusicQueue extends EventEmitter {
   /** Segundos reproducidos de la pista actual. */
   get positionSec() {
     if (!this.current) return 0;
+    if (this._pending) return this._pending.offsetMs / 1000;
     return (this._offsetMs + (this._resource?.playbackDuration ?? 0)) / 1000;
   }
 
   /**
-   * Vuelve a abrir la pista actual desde `seconds` (seek, replay, volumen).
-   * El recurso nuevo sustituye al viejo sin pasar por Idle, así la cola no avanza.
+   * Vuelve a abrir la pista actual desde `seconds` (seek, replay).
+   * La canción sigue sonando hasta que el audio nuevo está listo y entonces se
+   * cambia, sin silencio. En pausa, el cambio se hace al reanudar.
+   * @returns {boolean} false si no hay nada sonando
    */
   restartAt(seconds) {
     if (!this.current || this._destroyed) return false;
+    const seq = ++this._restartSeq;
+    const track = this.current;
     const seekSec = Math.max(0, Math.floor(seconds));
-    const wasPaused = this.isPaused();
-    const oldKill = this._killStream;
+    const { stream, kill, getYtdlpError } = createYtdlpStream(track.url, { seekSec });
+    const next = { resource: makeResource(stream, this.volume), kill, getYtdlpError, offsetMs: seekSec * 1000 };
+    console.log(`[Queue] Preparando ${seekSec}s: ${track.title}`);
 
-    const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url, { seekSec, volume: this.volume });
-    this._killStream = kill;
-    this._getError   = getYtdlpError;
-    this._offsetMs   = seekSec * 1000;
-    this._errorReported = false;
-    this._resource   = createAudioResource(stream, { inputType: type, inlineVolume: false });
-    this.player.play(this._resource);
-    oldKill?.();
-
-    if (wasPaused) {
-      // pause() solo funciona en Playing: se pausa en cuanto arranque.
-      this.player.once(AudioPlayerStatus.Playing, () => this.pause());
-    }
-    console.log(`[Queue] Reinicio en ${seekSec}s: ${this.current.title}`);
+    waitForAudio(next.resource).then(ready => {
+      const stale = seq !== this._restartSeq || this.current !== track || this._destroyed;
+      if (!ready || stale) {
+        next.kill();
+        if (!ready && !stale) {
+          console.error('[Queue] El nuevo punto no arrancó:', getYtdlpError() || 'sin datos');
+          this._send('Gomen~! I couldn\'t jump there, the song keeps playing from where it was~ 🥺');
+        }
+        return;
+      }
+      if (this.isPaused()) {
+        this._pending?.kill();
+        this._pending = next;
+      } else {
+        this._switchTo(next);
+      }
+    });
     return true;
   }
 
-  /** Cambia el volumen (0-200 %). Si hay algo sonando, se reabre donde iba. */
+  _switchTo(next) {
+    const oldKill = this._killStream;
+    this._killStream    = next.kill;
+    this._getError      = next.getYtdlpError;
+    this._offsetMs      = next.offsetMs;
+    this._resource      = next.resource;
+    this._errorReported = false;
+    this.player.play(next.resource);
+    oldKill?.();
+    console.log(`[Queue] Reinicio en ${next.offsetMs / 1000}s: ${this.current?.title}`);
+  }
+
+  /** Cambia el volumen (0-200 %) al instante, sin reabrir la canción. */
   setVolume(percent) {
     this.volume = Math.max(0, Math.min(200, Math.round(percent)));
-    if (this.current) this.restartAt(this.positionSec);
+    this._resource?.volume?.setVolume(this.volume / 100);
+    this._pending?.resource.volume?.setVolume(this.volume / 100);
     return this.volume;
   }
 
@@ -380,6 +426,8 @@ class MusicQueue extends EventEmitter {
   }
 
   _stopCurrentStream() {
+    this._restartSeq++;
+    if (this._pending) { this._pending.kill(); this._pending = null; }
     if (this._killStream) { this._killStream(); this._killStream = null; }
   }
 
@@ -414,6 +462,13 @@ class MusicQueue extends EventEmitter {
   }
 
   resume() {
+    if (this._pending && this.isPaused()) {
+      const next = this._pending;
+      this._pending = null;
+      this._switchTo(next);
+      bus.emit('state', { guildId: this.guildId, paused: false });
+      return true;
+    }
     const ok = this.player.unpause();
     if (ok) bus.emit('state', { guildId: this.guildId, paused: false });
     return ok;
