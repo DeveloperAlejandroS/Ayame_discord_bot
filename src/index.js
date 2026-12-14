@@ -1,24 +1,37 @@
 'use strict';
 
-// Global EPIPE guard
+// ── Errores globales ──────────────────────────────────────────────────────────
+// Los rechazos de promesas (normalmente errores de la API de Discord) se
+// registran sin tumbar el bot. Una excepción síncrona no capturada es un bug
+// real: se registra y se sale con código 1 para que el launcher lo muestre, en
+// lugar de seguir funcionando en un estado inconsistente.
+process.on('unhandledRejection', err => {
+  console.error('[Unhandled Rejection]', err?.message ?? err);
+});
 process.on('uncaughtException', err => {
-  if (err.code === 'EPIPE') return;          // normal pipe close on skip/stop
-  if (err.code === 10008) return;            // Discord unknown message — already deleted
-  if (err.status === 404) return;            // Discord 404s are non-fatal
+  if (err.code === 'EPIPE') return; // cierre normal de tuberías al saltar/parar
   console.error('[Uncaught Exception]', err);
+  process.exit(1);
 });
 
 require('dotenv').config();
-const { Client, GatewayIntentBits, Events } = require('discord.js');
-const { setRandomStatus, NAME }             = require('./personality');
-const { handleFreeGames, handleDeals }       = require('./games');
+const fs   = require('fs');
+const path = require('path');
+const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { setRandomStatus, NAME }       = require('./personality');
+const { handleFreeGames, handleDeals } = require('./games');
 const {
   play, skip, stop, pause, resume,
   showQueue, loop, shuffle, nowPlaying, help,
-  handleButton,
+  handleButton, getQueue, getLastTextChannelId,
 } = require('./commands');
 
 const PREFIX = '!';
+
+if (!process.env.DISCORD_TOKEN) {
+  console.error('❌ DISCORD_TOKEN is missing.');
+  process.exit(1);
+}
 
 const client = new Client({
   intents: [
@@ -54,20 +67,17 @@ client.once(Events.ClientReady, () => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
   if (!message.guild) return;
+  if (!message.content.startsWith(PREFIX)) return;
 
-  // ── Music commands ──────────────────────────────────────────────────────────
-  if (message.content.startsWith(PREFIX)) {
-    const [rawCmd, ...args] = message.content.slice(PREFIX.length).trim().split(/\s+/);
-    const handler = COMMANDS[rawCmd.toLowerCase()];
-    if (handler) {
-      try {
-        await handler(message, args);
-      } catch (err) {
-        console.error(`[Command: ${rawCmd}]`, err.message);
-        message.reply({ content: 'Kyaa~! Something went wrong~ 🥺' }).catch(() => {});
-      }
-      return; // don't pass commands to chat handler
-    }
+  const [rawCmd, ...args] = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const handler = COMMANDS[rawCmd.toLowerCase()];
+  if (!handler) return;
+
+  try {
+    await handler(message, args);
+  } catch (err) {
+    console.error(`[Command: ${rawCmd}]`, err.message);
+    message.reply({ content: 'Kyaa~! Something went wrong~ 🥺' }).catch(() => {});
   }
 });
 
@@ -80,7 +90,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
     await handleButton(interaction);
   } catch (err) {
     console.error('[Button Error]', err.message);
-    interaction.reply({ content: 'Kyaa~! Something went wrong~ 🥺', ephemeral: true }).catch(() => {});
+    const payload = { content: 'Kyaa~! Something went wrong~ 🥺', flags: MessageFlags.Ephemeral };
+    const send = interaction.deferred || interaction.replied
+      ? interaction.followUp(payload)
+      : interaction.reply(payload);
+    send.catch(() => {});
   }
 });
 
@@ -88,45 +102,89 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
 client.on(Events.Error, err => console.error('[Client Error]', err));
 
-if (!process.env.DISCORD_TOKEN) {
-  console.error('❌ DISCORD_TOKEN is missing.');
-  process.exit(1);
-}
+// ── Petición de canción desde el launcher (.play-trigger) ─────────────────────
+// El launcher escribe la búsqueda en este archivo, en la carpeta del bot.
+// Destino: LAUNCHER_GUILD_ID / LAUNCHER_TEXT_CHANNEL_ID del .env si existen;
+// si no, el servidor donde el bot ya está en voz, y si no, el último donde se
+// usó !play.
 
-// ── Launcher play trigger watcher ─────────────────────────────────────────────
-const fs   = require('fs');
-const path = require('path');
-// The launcher writes this file in the bot folder (where `npm start` runs).
 const TRIGGER = path.join(process.cwd(), '.play-trigger');
 
+function canSend(channel, me) {
+  return channel?.type === ChannelType.GuildText &&
+    channel.permissionsFor(me)?.has(PermissionFlagsBits.SendMessages);
+}
+
+function pickLauncherTarget() {
+  const guilds = [...client.guilds.cache.values()];
+  const envGuild = process.env.LAUNCHER_GUILD_ID && client.guilds.cache.get(process.env.LAUNCHER_GUILD_ID);
+
+  const ordered = envGuild ? [envGuild] : [
+    ...guilds.filter(g => getQueue(g.id)),                   // ya sonando
+    ...guilds.filter(g => g.members.me?.voice?.channel),     // ya en voz
+    ...guilds.filter(g => getLastTextChannelId(g.id)),       // último !play
+    ...guilds,
+  ];
+
+  for (const guild of new Set(ordered)) {
+    const me = guild.members.me;
+    const voiceChannel = me?.voice?.channel
+      ?? guild.channels.cache.find(c =>
+        c.type === ChannelType.GuildVoice && c.members.some(m => !m.user.bot));
+    if (!voiceChannel) continue;
+
+    const preferred = [process.env.LAUNCHER_TEXT_CHANNEL_ID, getLastTextChannelId(guild.id)]
+      .map(id => id && guild.channels.cache.get(id))
+      .find(c => canSend(c, me));
+    const textChannel = preferred ?? guild.channels.cache.find(c => canSend(c, me));
+    if (textChannel) return { guild, voiceChannel, textChannel };
+  }
+  return null;
+}
+
+let triggerBusy = false;
 setInterval(async () => {
-  if (!client.isReady() || !fs.existsSync(TRIGGER)) return;
+  if (triggerBusy || !client.isReady() || !fs.existsSync(TRIGGER)) return;
+  triggerBusy = true;
   try {
     const query = fs.readFileSync(TRIGGER, 'utf8').trim();
     fs.unlinkSync(TRIGGER);
     if (!query) return;
     console.log(`[Launcher] Play trigger: ${query}`);
-    // Find first guild with active voice + text channel
-    for (const guild of client.guilds.cache.values()) {
-      const voiceChannel = guild.voiceStates.cache.get(client.user.id)?.channel
-        ?? guild.channels.cache.find(c => c.type === 2 && c.members.size > 0);
-      const textChannel  = guild.channels.cache.find(c => c.type === 0 && c.permissionsFor(guild.members.me).has('SendMessages'));
-      if (voiceChannel && textChannel) {
-        const fakeMsg = {
-          guildId: guild.id,
-          guild,
-          channel: textChannel,
-          author: { username: 'Launcher', bot: false },
-          member: { voice: { channel: voiceChannel } },
-          reply: (d) => textChannel.send(d).catch(() => {}),
-        };
-        await play(fakeMsg, query.split(' ')).catch(e => console.error('[Launcher play]', e.message));
-        break;
-      }
+
+    const target = pickLauncherTarget();
+    if (!target) {
+      console.error('[Launcher] No hay ningún canal de voz con gente donde reproducir.');
+      return;
     }
+    const { guild, voiceChannel, textChannel } = target;
+    const fakeMsg = {
+      guildId: guild.id,
+      guild,
+      channel: textChannel,
+      author:  { username: 'Launcher', bot: false },
+      member:  { voice: { channel: voiceChannel } },
+      reply:   (d) => textChannel.send(d),
+    };
+    await play(fakeMsg, query.split(/\s+/)).catch(e => console.error('[Launcher play]', e.message));
   } catch (err) {
     console.error('[Trigger]', err.message);
+  } finally {
+    triggerBusy = false;
   }
 }, 500);
+
+// ── Apagado limpio (el launcher envía SIGTERM al parar) ───────────────────────
+
+function shutdown(signal) {
+  console.log(`[Shutdown] ${signal} recibido, saliendo de los canales de voz...`);
+  for (const guild of client.guilds.cache.values()) {
+    try { getQueue(guild.id)?.stop(); } catch {}
+  }
+  client.destroy().finally(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT',  () => shutdown('SIGINT'));
 
 client.login(process.env.DISCORD_TOKEN);

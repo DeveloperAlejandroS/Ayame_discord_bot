@@ -1,6 +1,14 @@
 'use strict';
 
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const { safeThumb, linkText } = require('./ui');
+
+const FETCH_TIMEOUT_MS = 10_000;
+const fetchJson = async (url, label) => {
+  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`${label} API error: ${res.status}`);
+  return res.json();
+};
 
 // ── Colors ────────────────────────────────────────────────────────────────────
 
@@ -13,12 +21,6 @@ const COLORS = {
 };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function safeThumb(url) {
-  if (!url || typeof url !== 'string') return null;
-  if (url === 'NA' || !url.startsWith('http')) return null;
-  return url;
-}
 
 function formatPrice(price) {
   if (!price || price === 0) return '**FREE**';
@@ -34,9 +36,7 @@ function discountBar(pct) {
 
 async function fetchEpicFreeGames() {
   const url = 'https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?locale=en-US&country=US&allowCountries=US';
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Epic API error: ${res.status}`);
-  const data = await res.json();
+  const data = await fetchJson(url, 'Epic');
 
   const elements = data?.data?.Catalog?.searchStore?.elements ?? [];
 
@@ -75,15 +75,11 @@ async function fetchEpicFreeGames() {
 
 async function fetchCheapSharkFree() {
   // storeID 1 = Steam, 25 = Epic, 11 = Humble, 6 = GOG
-  const res = await fetch('https://www.cheapshark.com/api/1.0/deals?upperPrice=0&pageSize=10&sortBy=recent');
-  if (!res.ok) throw new Error(`CheapShark API error: ${res.status}`);
-  return await res.json();
+  return fetchJson('https://www.cheapshark.com/api/1.0/deals?upperPrice=0&pageSize=10&sortBy=recent', 'CheapShark');
 }
 
 async function fetchCheapSharkDeals() {
-  const res = await fetch('https://www.cheapshark.com/api/1.0/deals?pageSize=10&sortBy=savings&desc=1&lowerPrice=1');
-  if (!res.ok) throw new Error(`CheapShark API error: ${res.status}`);
-  return await res.json();
+  return fetchJson('https://www.cheapshark.com/api/1.0/deals?pageSize=10&sortBy=savings&desc=1&lowerPrice=1', 'CheapShark');
 }
 
 const STORE_NAMES = {
@@ -121,8 +117,9 @@ async function handleFreeGames(message) {
           value: `~~${g.origPrice}~~ → **FREE**\n🔗 [Claim here](${g.storeUrl})\n📅 Until: \`${g.end}\``,
           inline: false,
         });
-        if (g.thumb) e.setThumbnail(g.thumb);
       }
+      const firstThumb = epic.now.find(g => g.thumb)?.thumb;
+      if (firstThumb) e.setThumbnail(firstThumb);
       embeds.push(e);
     }
 
@@ -147,7 +144,7 @@ async function handleFreeGames(message) {
       const lines = cheapSharkFree.slice(0, 8).map(d => {
         const store = STORE_NAMES[d.storeID] ?? `Store #${d.storeID}`;
         const link  = `https://www.cheapshark.com/redirect?dealID=${d.dealID}`;
-        return `🆓 **[${d.title}](${link})** — ${store} ~~$${parseFloat(d.normalPrice).toFixed(2)}~~ → **FREE**`;
+        return `🆓 **[${linkText(d.title)}](${link})** — ${store} ~~$${parseFloat(d.normalPrice).toFixed(2)}~~ → **FREE**`;
       });
 
       embeds.push(
@@ -169,9 +166,9 @@ async function handleFreeGames(message) {
 
   } catch (err) {
     console.error('[freegames]', err.message);
-    loading.edit({
+    await loading.edit({
       embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch free games right now~ 🥺 Try again later!')],
-    });
+    }).catch(() => {});
   }
 }
 
@@ -203,7 +200,7 @@ async function handleDeals(message) {
       const original = `$${parseFloat(d.normalPrice).toFixed(2)}`;
       const sale     = `$${parseFloat(d.salePrice).toFixed(2)}`;
       const bar      = discountBar(pct);
-      return `**${i + 1}. [${d.title}](${link})**\n${store} — ~~${original}~~ → **${sale}**\n\`${bar}\``;
+      return `**${i + 1}. [${linkText(d.title)}](${link})**\n${store} — ~~${original}~~ → **${sale}**\n\`${bar}\``;
     });
 
     const embed = new EmbedBuilder()
@@ -217,9 +214,9 @@ async function handleDeals(message) {
 
   } catch (err) {
     console.error('[deals]', err.message);
-    loading.edit({
+    await loading.edit({
       embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch deals right now~ 🥺 Try again later!')],
-    });
+    }).catch(() => {});
   }
 }
 

@@ -11,19 +11,7 @@ const {
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
-const path = require('path');
-const fs = require('fs');
-
-// ── yt-dlp binary ─────────────────────────────────────────────────────────────
-
-const binaryName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
-const binaryPath = [
-  path.join(process.cwd(), binaryName),
-  path.join(__dirname, '..', binaryName),
-].find(p => fs.existsSync(p));
-
-if (!binaryPath) console.error('[yt-dlp] ❌ Binary not found!');
-else console.log('[yt-dlp] ✅ Found binary at:', binaryPath);
+const { YTDLP } = require('./ytdlp');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -35,7 +23,7 @@ function silentKill(proc) {
 }
 
 function createYtdlpStream(url) {
-  const ytdlp = spawn(binaryPath, [url, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-']);
+  const ytdlp = spawn(YTDLP, [url, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-']);
   const ffmpeg = spawn('ffmpeg', [
     '-i', 'pipe:0', '-vn',
     '-acodec', 'libopus', '-f', 'webm',
@@ -46,13 +34,19 @@ function createYtdlpStream(url) {
   ytdlp.stdout.on('error', EPIPE_SUPPRESS);
   ffmpeg.stdin.on('error', EPIPE_SUPPRESS);
   ffmpeg.stdout.on('error', EPIPE_SUPPRESS);
-  ytdlp.on('error', EPIPE_SUPPRESS);
-  ffmpeg.on('error', EPIPE_SUPPRESS);
+  ffmpeg.on('error', err => {
+    console.error('[ffmpeg]', err.code === 'ENOENT' ? 'ffmpeg no está instalado' : err.message);
+  });
 
   ytdlp.stdout.pipe(ffmpeg.stdin);
 
   // Collect stderr to detect age-restriction or unavailability
   let ytdlpErr = '';
+  ytdlp.on('error', err => {
+    ytdlpErr += err.code === 'ENOENT' ? 'yt-dlp not found' : err.message;
+    console.error('[yt-dlp]', err.code === 'ENOENT' ? 'yt-dlp no está instalado' : err.message);
+    try { ffmpeg.stdin.end(); } catch {}
+  });
   ytdlp.stderr.on('data', d => {
     const m = d.toString().trim();
     if (m) { ytdlpErr += m; console.error('[yt-dlp]', m); }
@@ -66,7 +60,7 @@ function createYtdlpStream(url) {
 
   return {
     stream: ffmpeg.stdout,
-    type: StreamType.Arbitrary,
+    type: StreamType.WebmOpus, // ffmpeg ya entrega Opus en WebM: sin recodificar
     kill: () => { silentKill(ytdlp); silentKill(ffmpeg); },
     getYtdlpError: () => ytdlpErr,
   };
@@ -83,6 +77,8 @@ function friendlyError(rawErr) {
     return 'Mou~! That video is unavailable in this region~ 🌍 Skipping!';
   if (rawErr.includes('This live event will begin'))
     return 'Uwaa~! That\'s a future live stream, it hasn\'t started yet~ ⏰ Skipping!';
+  if (rawErr.includes('yt-dlp not found'))
+    return 'Gomen~! yt-dlp no está instalado en el servidor, no puedo reproducir nada 🥺';
   if (rawErr.includes('is not a valid URL'))
     return 'Hmm~! That doesn\'t look like a valid URL~ 🤔 Skipping!';
   return `Gomen~! I couldn\'t play that track 🥺 \`${rawErr.slice(0, 100)}\``;
@@ -90,31 +86,44 @@ function friendlyError(rawErr) {
 
 // ── MusicQueue ────────────────────────────────────────────────────────────────
 
-const IDLE_TIMEOUT_MS = 3 * 60 * 1000;
+const IDLE_TIMEOUT_MS   = 3 * 60 * 1000;
+const MIN_PLAY_MS       = 2000; // una pista que dura menos que esto se considera fallida
+const MAX_FAIL_STREAK   = 3;    // tras N fallos seguidos se para la cola
+const REPORT_QUEUE_SIZE = 50;   // pistas que se envían al launcher en [AYAME:QUEUE]
 
 class MusicQueue extends EventEmitter {
   constructor(textChannel, onDestroy) {
     super();
-    this.textChannel  = textChannel;
-    this.onDestroy    = onDestroy ?? (() => {});
-    this.connection   = null;
-    this.player       = createAudioPlayer();
-    this.tracks       = [];
-    this.current      = null;
-    this.looping      = false;
-    this._killStream  = null;
-    this._getError    = null; // getter for yt-dlp stderr
-    this._idleTimer   = null;
-    this._personality = require('./personality');
+    this.textChannel    = textChannel;
+    this.onDestroy      = onDestroy ?? (() => {});
+    this.connection     = null;
+    this.player         = createAudioPlayer();
+    this.tracks         = [];
+    this.current        = null;
+    this.looping        = false;
+    this._killStream    = null;
+    this._getError      = null; // getter del stderr de yt-dlp
+    this._resource      = null;
+    this._idleTimer     = null;
+    this._skipRequested = false;
+    this._errorReported = false;
+    this._failStreak    = 0;
+    this._destroyed     = false;
 
     this.player.on(AudioPlayerStatus.Idle,    () => this._onIdle());
     this.player.on(AudioPlayerStatus.Playing, () => this._clearIdleTimer());
+    // Tras un 'error' el reproductor pasa solo a Idle, y _onIdle avanza la cola.
+    // Por eso aquí NO se llama a _playNext (antes se saltaban dos canciones).
     this.player.on('error', err => {
-      const raw = this._getError?.() ?? err.message;
+      const raw = this._getError?.() || err.message;
       console.error('[Player Error]', err.message);
-      this.textChannel.send(friendlyError(raw));
-      this._playNext();
+      this._errorReported = true;
+      this._send(friendlyError(raw));
     });
+  }
+
+  _send(content) {
+    return this.textChannel.send(content).catch(err => console.error('[Queue send]', err.message));
   }
 
   async connect(voiceChannel) {
@@ -125,7 +134,22 @@ class MusicQueue extends EventEmitter {
       selfDeaf:       true,
     });
 
-    await entersState(this.connection, VoiceConnectionStatus.Ready, 30_000);
+    this.connection.on(VoiceConnectionStatus.Destroyed, () => {
+      console.log('[Queue] Destroyed.');
+      this._destroyed = true;
+      this._clearIdleTimer();
+      this._stopCurrentStream();
+      console.log('[AYAME:IDLE]');
+      this.onDestroy(this);
+    });
+
+    try {
+      await entersState(this.connection, VoiceConnectionStatus.Ready, 30_000);
+    } catch (err) {
+      // Sin esto la conexión a medio abrir se quedaba viva y la cola rota en el mapa.
+      this.destroy();
+      throw err;
+    }
     this.connection.subscribe(this.player);
 
     this.connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -136,16 +160,15 @@ class MusicQueue extends EventEmitter {
         ]);
       } catch { this.destroy(); }
     });
+  }
 
-    this.connection.on(VoiceConnectionStatus.Destroyed, () => {
-      console.log('[Queue] Destroyed.');
-      this._clearIdleTimer();
-      this.onDestroy();
-    });
+  get voiceChannelId() {
+    return this.connection?.joinConfig?.channelId ?? null;
   }
 
   async enqueueMany(tracks) {
     this.tracks.push(...tracks);
+    this._reportQueue();
     if (this.player.state.status === AudioPlayerStatus.Idle) {
       await this._playNext();
     }
@@ -153,19 +176,54 @@ class MusicQueue extends EventEmitter {
 
   async enqueue(track) {
     this.tracks.push(track);
+    this._reportQueue();
     if (this.player.state.status === AudioPlayerStatus.Idle) {
       await this._playNext();
     }
   }
 
+  shuffle(shuffleFn) {
+    shuffleFn(this.tracks);
+    this._reportQueue();
+  }
+
   _onIdle() {
+    if (this._destroyed) return;
+
+    // Detecta pistas que terminan casi al instante (yt-dlp/ffmpeg fallaron).
+    const played = this._resource?.playbackDuration ?? 0;
+    if (this.current && played < MIN_PLAY_MS && !this._skipRequested) {
+      this._failStreak++;
+      if (!this._errorReported) {
+        const raw = this._getError?.();
+        if (raw) this._send(friendlyError(raw));
+      }
+    } else {
+      this._failStreak = 0;
+    }
+
+    if (this._failStreak >= MAX_FAIL_STREAK) {
+      console.error(`[Queue] ${this._failStreak} pistas fallidas seguidas; paro la cola.`);
+      this._send('Gomen~! Varias canciones seguidas han fallado, paro la cola 🥺 Revisa yt-dlp/ffmpeg en el servidor.');
+      this.stop();
+      return;
+    }
+
+    this._playNext();
+
+    // El temporizador de inactividad se arma DESPUÉS de intentar la siguiente
+    // pista (antes _playNext lo cancelaba nada más crearlo y nunca saltaba).
+    if (!this.current) this._armIdleTimer();
+  }
+
+  _armIdleTimer() {
+    this._clearIdleTimer();
     this._idleTimer = setTimeout(() => {
       if (this.player.state.status === AudioPlayerStatus.Idle) {
-        this.textChannel.send('Mou~... nobody is listening... I\'ll see you later~! 🌸👋');
+        this._send('Mou~... nobody is listening... I\'ll see you later~! 🌸👋');
         this.destroy();
       }
     }, IDLE_TIMEOUT_MS);
-    this._playNext();
   }
 
   _clearIdleTimer() {
@@ -174,11 +232,17 @@ class MusicQueue extends EventEmitter {
 
   async _playNext() {
     this._clearIdleTimer();
+    this._stopCurrentStream(); // nunca dejar procesos yt-dlp/ffmpeg huérfanos
 
-    if (this.looping && this.current) this.tracks.unshift(this.current);
+    // Con loop se repite la pista actual, salvo que se haya pedido saltarla.
+    if (this.looping && this.current && !this._skipRequested) this.tracks.unshift(this.current);
+    this._skipRequested = false;
+    this._errorReported = false;
 
     if (this.tracks.length === 0) {
       this.current = null;
+      this._resource = null;
+      console.log('[AYAME:IDLE]');
       return;
     }
 
@@ -188,23 +252,44 @@ class MusicQueue extends EventEmitter {
       console.log('[Stream]', this.current.title);
       const { stream, type, kill, getYtdlpError } = createYtdlpStream(this.current.url);
       this._killStream = kill;
-      this._getError   = getYtdlpError; // expose so player error handler can read it
-      const resource = createAudioResource(stream, { inputType: type, inlineVolume: false });
-      this.player.play(resource);
+      this._getError   = getYtdlpError;
+      this._resource   = createAudioResource(stream, { inputType: type, inlineVolume: false });
+      this.player.play(this._resource);
+      this._reportTrack();
       this.emit('trackStart', this.current);
     } catch (err) {
       console.error('[Stream Error]', err.message);
-      this.textChannel.send(friendlyError(err.message));
+      this._send(friendlyError(err.message));
+      this._failStreak++;
+      if (this._failStreak >= MAX_FAIL_STREAK) { this.stop(); return; }
       this._playNext();
     }
   }
 
   _stopCurrentStream() {
     if (this._killStream) { this._killStream(); this._killStream = null; }
-    this._getError = null;
   }
 
-  skip()   { this._stopCurrentStream(); this.player.stop(true); }
+  // ── Líneas estructuradas para el launcher ─────────────────────────────────
+  _reportTrack() {
+    const { title, url, duration, thumbnail, requester } = this.current;
+    console.log(`[AYAME:TRACK] ${JSON.stringify({ title, url, duration, thumbnail, requester })}`);
+    this._reportQueue();
+  }
+
+  _reportQueue() {
+    const tracks = this.tracks.slice(0, REPORT_QUEUE_SIZE)
+      .map(({ title, url, duration, thumbnail, requester }) => ({ title, url, duration, thumbnail, requester }));
+    console.log(`[AYAME:QUEUE] ${JSON.stringify({ total: this.tracks.length, tracks })}`);
+  }
+
+  skip() {
+    this._skipRequested = true;
+    console.log('[AYAME:SKIP]');
+    this._stopCurrentStream();
+    this.player.stop(true);
+  }
+
   pause()  { this.player.pause(); }
   resume() { this.player.unpause(); }
 
@@ -214,6 +299,7 @@ class MusicQueue extends EventEmitter {
     this.tracks  = [];
     this.current = null;
     this._stopCurrentStream();
+    this._destroyed = true; // evita que el Idle de player.stop() intente avanzar
     this.player.stop(true);
     this.destroy();
   }
@@ -222,8 +308,8 @@ class MusicQueue extends EventEmitter {
     this._clearIdleTimer();
     this._stopCurrentStream();
     try {
-      if (this.connection?.state.status !== VoiceConnectionStatus.Destroyed) {
-        this.connection?.destroy();
+      if (this.connection && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        this.connection.destroy();
       }
     } catch {}
   }

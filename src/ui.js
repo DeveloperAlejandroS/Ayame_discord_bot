@@ -5,7 +5,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   EmbedBuilder,
-  StringSelectMenuBuilder,
+  escapeMarkdown,
 } = require('discord.js');
 const { COLORS } = require('./personality');
 
@@ -15,6 +15,11 @@ function safeThumb(val) {
   if (!val || typeof val !== 'string') return null;
   if (val === 'NA' || val.trim() === '') return null;
   return val.startsWith('http') ? val : null;
+}
+
+/** Texto seguro para usar dentro de un enlace Markdown [texto](url). */
+function linkText(val) {
+  return escapeMarkdown(String(val ?? 'Unknown')).replace(/[\[\]]/g, '');
 }
 
 // ── Progress bar ──────────────────────────────────────────────────────────────
@@ -49,7 +54,7 @@ function nowPlayingEmbed(track, queue) {
       { name: '👤 Requested by', value: track.requester ?? 'Unknown',                 inline: true },
       { name: '🔁 Loop',        value: looping ? '`ON`' : '`OFF`',                   inline: true },
       { name: '▶ Progress',     value: progressBar(false),                            inline: false },
-      { name: '🎶 Up Next',     value: upNext ? `[${upNext.title}](${upNext.url})` : '*Nothing — add more songs!*', inline: false }
+      { name: '🎶 Up Next',     value: upNext ? `[${linkText(upNext.title)}](${upNext.url})` : '*Nothing — add more songs!*', inline: false }
     )
     .setFooter({ text: `${queue.tracks.length} song${queue.tracks.length !== 1 ? 's' : ''} in queue` })
     .setTimestamp();
@@ -107,7 +112,7 @@ function playlistEmbed(title, firstTrack, total, shuffled) {
     .setAuthor({ name: shuffled ? '🔀 Shuffled Playlist' : '📋 Playlist Loaded' })
     .setTitle(title)
     .addFields(
-      { name: '🎵 Now Playing',  value: `[${firstTrack.title}](${firstTrack.url})`, inline: false },
+      { name: '🎵 Now Playing',  value: `[${linkText(firstTrack.title)}](${firstTrack.url})`, inline: false },
       { name: '🎶 Total Tracks', value: `~\`${total}\` songs loading in background`, inline: true },
     )
     .setFooter({ text: 'Songs are being loaded — keep the queue going!' })
@@ -124,14 +129,14 @@ function queueEmbed(queue) {
   const tracks  = queue.tracks;
 
   const lines = [];
-  lines.push(`**Now Playing:**\n▶ [${current.title}](${current.url}) \`${current.duration}\``);
+  lines.push(`**Now Playing:**\n▶ [${linkText(current.title)}](${current.url}) \`${current.duration}\``);
 
   if (tracks.length === 0) {
     lines.push('\n*Queue is empty — add more songs!* 🌸');
   } else {
     lines.push(`\n**Up Next** (${tracks.length} songs):`);
     tracks.slice(0, 10).forEach((t, i) => {
-      lines.push(`\`${i + 1}.\` [${t.title}](${t.url}) \`${t.duration}\``);
+      lines.push(`\`${i + 1}.\` [${linkText(t.title)}](${t.url}) \`${t.duration}\``);
     });
     if (tracks.length > 10) lines.push(`\n*...and \`${tracks.length - 10}\` more songs~*`);
   }
@@ -198,6 +203,7 @@ function playerButtons(paused = false, looping = false) {
 
 module.exports = {
   safeThumb,
+  linkText,
   nowPlayingEmbed,
   pausedEmbed,
   addedEmbed,
