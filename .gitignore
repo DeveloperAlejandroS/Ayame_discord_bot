@@ -5,3 +5,8 @@ node_modules/
 # yt-dlp se instala en el sistema o con `npm run download-ytdlp`
 yt-dlp
 yt-dlp.exe
+
+# Datos y logs locales del bot
+data/
+logs/
+.ayame-api.json

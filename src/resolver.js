@@ -189,5 +189,6 @@ module.exports = {
   cleanRadioUrl,
   extractShuffleFlag,
   formatDuration,
+  lineToTrack,
   shuffle,
 };

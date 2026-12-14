@@ -12,6 +12,8 @@ const {
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
+const { config } = require('./config');
+const bus = require('./bus');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -88,7 +90,7 @@ function friendlyError(rawErr) {
 
 // ── MusicQueue ────────────────────────────────────────────────────────────────
 
-const IDLE_TIMEOUT_MS   = 3 * 60 * 1000;
+const IDLE_TIMEOUT_MS   = config.idleTimeoutMs;
 const MIN_PLAY_MS       = 2000; // una pista que dura menos que esto se considera fallida
 const MAX_FAIL_STREAK   = 3;    // tras N fallos seguidos se para la cola
 const REPORT_QUEUE_SIZE = 50;   // pistas que se envían al launcher en [AYAME:QUEUE]
@@ -124,6 +126,29 @@ class MusicQueue extends EventEmitter {
     });
   }
 
+  get guildId() {
+    return this.textChannel?.guildId ?? this.textChannel?.guild?.id ?? null;
+  }
+
+  /** Resumen serializable para el launcher (API /status). */
+  snapshot() {
+    const pick = t => t && (({ title, url, duration, thumbnail, requester }) => ({ title, url, duration, thumbnail, requester }))(t);
+    return {
+      guildId:        this.guildId,
+      voiceChannelId: this.voiceChannelId,
+      current:        pick(this.current),
+      paused:         this.isPaused(),
+      looping:        this.looping,
+      total:          this.tracks.length,
+      tracks:         this.tracks.slice(0, REPORT_QUEUE_SIZE).map(pick),
+    };
+  }
+
+  _reportIdle() {
+    console.log('[AYAME:IDLE]');
+    bus.emit('idle', { guildId: this.guildId });
+  }
+
   _send(content) {
     return this.textChannel.send(content).catch(err => console.error('[Queue send]', err.message));
   }
@@ -141,7 +166,7 @@ class MusicQueue extends EventEmitter {
       this._destroyed = true;
       this._clearIdleTimer();
       this._stopCurrentStream();
-      console.log('[AYAME:IDLE]');
+      this._reportIdle();
       this.onDestroy(this);
     });
 
@@ -244,7 +269,7 @@ class MusicQueue extends EventEmitter {
     if (this.tracks.length === 0) {
       this.current = null;
       this._resource = null;
-      console.log('[AYAME:IDLE]');
+      this._reportIdle();
       return;
     }
 
@@ -275,7 +300,9 @@ class MusicQueue extends EventEmitter {
   // ── Líneas estructuradas para el launcher ─────────────────────────────────
   _reportTrack() {
     const { title, url, duration, thumbnail, requester } = this.current;
-    console.log(`[AYAME:TRACK] ${JSON.stringify({ title, url, duration, thumbnail, requester })}`);
+    const data = { title, url, duration, thumbnail, requester };
+    console.log(`[AYAME:TRACK] ${JSON.stringify(data)}`);
+    bus.emit('track', { guildId: this.guildId, ...data });
     this._reportQueue();
   }
 
@@ -283,17 +310,28 @@ class MusicQueue extends EventEmitter {
     const tracks = this.tracks.slice(0, REPORT_QUEUE_SIZE)
       .map(({ title, url, duration, thumbnail, requester }) => ({ title, url, duration, thumbnail, requester }));
     console.log(`[AYAME:QUEUE] ${JSON.stringify({ total: this.tracks.length, tracks })}`);
+    bus.emit('queue', { guildId: this.guildId, total: this.tracks.length, tracks });
   }
 
   skip() {
     this._skipRequested = true;
     console.log('[AYAME:SKIP]');
+    bus.emit('skip', { guildId: this.guildId });
     this._stopCurrentStream();
     this.player.stop(true);
   }
 
-  pause()  { this.player.pause(); }
-  resume() { this.player.unpause(); }
+  pause() {
+    const ok = this.player.pause();
+    if (ok) bus.emit('state', { guildId: this.guildId, paused: true });
+    return ok;
+  }
+
+  resume() {
+    const ok = this.player.unpause();
+    if (ok) bus.emit('state', { guildId: this.guildId, paused: false });
+    return ok;
+  }
 
   stop() {
     this._clearIdleTimer();

@@ -25,6 +25,9 @@ const lastTextChannels = new Map();
 
 function getQueue(guildId) { return queues.get(guildId) ?? null; }
 
+/** Todas las colas activas (para la API del launcher). */
+function allQueues() { return [...queues.values()]; }
+
 /**
  * Borra la cola del mapa. Si se pasa `queue`, solo la borra si sigue siendo la
  * registrada (evita que una cola vieja al destruirse borre la nueva).
@@ -412,5 +415,5 @@ function help(message) {
 
 module.exports = {
   play, skip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
-  handleButton, getQueue, getLastTextChannelId,
+  handleButton, getQueue, allQueues, getLastTextChannelId,
 };

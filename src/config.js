@@ -1,0 +1,73 @@
+'use strict';
+
+// Configuración central del bot. Todo lo que antes estaba repartido por el
+// código (prefijo, tiempos, rutas) sale de aquí, con valores por defecto y
+// variables de entorno (.env) para cambiarlos.
+
+const path = require('path');
+
+function bool(value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  return !/^(0|false|no|off)$/i.test(String(value).trim());
+}
+
+function int(value, fallback, { min = -Infinity, max = Infinity } = {}) {
+  const n = Number.parseInt(value, 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
+
+/**
+ * Construye la configuración a partir de un objeto tipo process.env.
+ * Es una función pura para poder probarla.
+ * @param {Record<string, string|undefined>} env
+ * @param {string} cwd carpeta base para las rutas relativas
+ */
+function loadConfig(env = process.env, cwd = process.cwd()) {
+  const resolve = (p, def) => path.resolve(cwd, p || def);
+  const logLevel = String(env.LOG_LEVEL || 'info').toLowerCase();
+
+  return Object.freeze({
+    token:        env.DISCORD_TOKEN || '',
+    prefix:       (env.PREFIX || '!').trim() || '!',
+    dataDir:      resolve(env.DATA_DIR, 'data'),
+    idleTimeoutMs: int(env.IDLE_TIMEOUT_MIN, 3, { min: 1, max: 120 }) * 60 * 1000,
+
+    log: Object.freeze({
+      level:    LOG_LEVELS.includes(logLevel) ? logLevel : 'info',
+      dir:      resolve(env.LOG_DIR, 'logs'),
+      toFile:   bool(env.LOG_TO_FILE, true),
+      keepDays: int(env.LOG_KEEP_DAYS, 7, { min: 1, max: 365 }),
+    }),
+
+    ytdlp: Object.freeze({
+      path:            env.YTDLP_PATH || '',
+      autoUpdate:      bool(env.YTDLP_AUTO_UPDATE, true),
+      updateEveryHours: int(env.YTDLP_UPDATE_HOURS, 24, { min: 1, max: 24 * 30 }),
+    }),
+
+    api: Object.freeze({
+      enabled:  bool(env.API_ENABLED, true),
+      host:     '127.0.0.1', // solo local: nunca se expone a la red
+      port:     int(env.API_PORT, 47823, { min: 0, max: 65535 }),
+      infoFile: resolve(env.API_INFO_FILE, '.ayame-api.json'),
+    }),
+
+    launcher: Object.freeze({
+      guildId:       env.LAUNCHER_GUILD_ID || '',
+      textChannelId: env.LAUNCHER_TEXT_CHANNEL_ID || '',
+      fromLauncher:  env.AYAME_LAUNCHER === '1',
+    }),
+  });
+}
+
+let cached = null;
+
+module.exports = {
+  loadConfig,
+  LOG_LEVELS,
+  /** Configuración del proceso (se lee una vez, después de cargar .env). */
+  get config() { return (cached ??= loadConfig()); },
+};

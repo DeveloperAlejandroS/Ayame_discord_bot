@@ -1,12 +1,13 @@
 {
   "name": "discord-music-bot",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Ayame: bot de música para Discord (discord.js v14 + yt-dlp + ffmpeg)",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "download-ytdlp": "node -e \"const Y = require('yt-dlp-wrap').default; const f = process.platform === 'win32' ? './yt-dlp.exe' : './yt-dlp'; Y.downloadFromGithub(f).then(() => require('fs').chmodSync(f, 0o755))\""
+    "download-ytdlp": "node -e \"const Y = require('yt-dlp-wrap').default; const f = process.platform === 'win32' ? './yt-dlp.exe' : './yt-dlp'; Y.downloadFromGithub(f).then(() => require('fs').chmodSync(f, 0o755))\"",
+    "test": "node --test"
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

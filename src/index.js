@@ -11,27 +11,51 @@ process.on('unhandledRejection', err => {
 process.on('uncaughtException', err => {
   if (err.code === 'EPIPE') return; // cierre normal de tuberías al saltar/parar
   console.error('[Uncaught Exception]', err);
-  process.exit(1);
+  exitWithLogs(1);
 });
 
+let logger = null;
+
+/** Sale del proceso después de volcar el archivo de log. */
+function exitWithLogs(code) {
+  setTimeout(() => process.exit(code), 1000).unref();
+  Promise.resolve(logger?.close()).finally(() => process.exit(code));
+}
+
 require('dotenv').config();
+const { config } = require('./config');
+const { Logger } = require('./logger');
+
+// El logger va antes que todo lo demás para capturar también sus mensajes.
+logger = new Logger(config.log).install();
+
 const fs   = require('fs');
-const path = require('path');
 const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { setRandomStatus, NAME }       = require('./personality');
 const { handleFreeGames, handleDeals } = require('./games');
 const {
   play, skip, stop, pause, resume,
   showQueue, loop, shuffle, nowPlaying, help,
-  handleButton, getQueue, getLastTextChannelId,
+  handleButton, getQueue, allQueues, getLastTextChannelId,
 } = require('./commands');
+const { GuildSettings }    = require('./store');
+const { startApi }         = require('./api');
+const bus                  = require('./bus');
+const { YTDLP }            = require('./ytdlp');
+const { getVersion, startAutoUpdate } = require('./ytdlpUpdater');
+const { version: VERSION } = require('../package.json');
 
-const PREFIX = '!';
-
-if (!process.env.DISCORD_TOKEN) {
+if (!config.token) {
   console.error('❌ DISCORD_TOKEN is missing.');
-  process.exit(1);
+  exitWithLogs(1);
+  return;
 }
+
+// Ajustes por servidor (data/guilds.json). De momento solo el prefijo.
+const guildSettings = new GuildSettings(config.dataDir, { prefix: config.prefix });
+const startedAt = Date.now();
+let ytdlpVersion = null;
+let api = null;
 
 const client = new Client({
   intents: [
@@ -56,10 +80,22 @@ const COMMANDS = {
 
 // ── Ready ─────────────────────────────────────────────────────────────────────
 
-client.once(Events.ClientReady, () => {
-  console.log(`🌸 ${NAME} is online as ${client.user.tag}`);
+client.once(Events.ClientReady, async () => {
+  console.log(`🌸 ${NAME} ${VERSION} is online as ${client.user.tag}`);
   setRandomStatus(client);
   setInterval(() => setRandomStatus(client), 5 * 60 * 1000);
+
+  getVersion().then(v => {
+    ytdlpVersion = v;
+    console.log(`[yt-dlp] Versión: ${v ?? 'no disponible'}`);
+  });
+  if (config.ytdlp.autoUpdate) {
+    startAutoUpdate({
+      everyHours: config.ytdlp.updateEveryHours,
+      isBusy: () => allQueues().some(q => q.current),
+    });
+  }
+  if (config.api.enabled) await startLauncherApi();
 });
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -67,9 +103,11 @@ client.once(Events.ClientReady, () => {
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
   if (!message.guild) return;
-  if (!message.content.startsWith(PREFIX)) return;
+  const { prefix } = guildSettings.get(message.guildId);
+  if (!message.content.startsWith(prefix)) return;
 
-  const [rawCmd, ...args] = message.content.slice(PREFIX.length).trim().split(/\s+/);
+  const [rawCmd, ...args] = message.content.slice(prefix.length).trim().split(/\s+/);
+  if (!rawCmd) return;
   const handler = COMMANDS[rawCmd.toLowerCase()];
   if (!handler) return;
 
@@ -108,16 +146,17 @@ client.on(Events.Error, err => console.error('[Client Error]', err));
 // si no, el servidor donde el bot ya está en voz, y si no, el último donde se
 // usó !play.
 
-const TRIGGER = path.join(process.cwd(), '.play-trigger');
+const TRIGGER = require('path').join(process.cwd(), '.play-trigger');
 
 function canSend(channel, me) {
   return channel?.type === ChannelType.GuildText &&
     channel.permissionsFor(me)?.has(PermissionFlagsBits.SendMessages);
 }
 
-function pickLauncherTarget() {
+function pickLauncherTarget(guildId) {
   const guilds = [...client.guilds.cache.values()];
-  const envGuild = process.env.LAUNCHER_GUILD_ID && client.guilds.cache.get(process.env.LAUNCHER_GUILD_ID);
+  const wanted = guildId || config.launcher.guildId;
+  const envGuild = wanted && client.guilds.cache.get(wanted);
 
   const ordered = envGuild ? [envGuild] : [
     ...guilds.filter(g => getQueue(g.id)),                   // ya sonando
@@ -133,7 +172,7 @@ function pickLauncherTarget() {
         c.type === ChannelType.GuildVoice && c.members.some(m => !m.user.bot));
     if (!voiceChannel) continue;
 
-    const preferred = [process.env.LAUNCHER_TEXT_CHANNEL_ID, getLastTextChannelId(guild.id)]
+    const preferred = [config.launcher.textChannelId, getLastTextChannelId(guild.id)]
       .map(id => id && guild.channels.cache.get(id))
       .find(c => canSend(c, me));
     const textChannel = preferred ?? guild.channels.cache.find(c => canSend(c, me));
@@ -142,6 +181,37 @@ function pickLauncherTarget() {
   return null;
 }
 
+/**
+ * Reproduce una búsqueda pedida desde el launcher (API o .play-trigger).
+ * @returns {Promise<{ ok: boolean, error?: string, guildId?: string }>}
+ */
+async function playFromLauncher(query, guildId) {
+  console.log(`[Launcher] Petición: ${query}`);
+  const target = pickLauncherTarget(guildId);
+  if (!target) {
+    const error = 'No hay ningún canal de voz con gente donde reproducir.';
+    console.error(`[Launcher] ${error}`);
+    return { ok: false, error };
+  }
+  const { guild, voiceChannel, textChannel } = target;
+  const fakeMsg = {
+    guildId: guild.id,
+    guild,
+    channel: textChannel,
+    author:  { username: 'Launcher', bot: false },
+    member:  { voice: { channel: voiceChannel } },
+    reply:   (d) => textChannel.send(d),
+  };
+  try {
+    await play(fakeMsg, query.split(/\s+/));
+    return { ok: true, guildId: guild.id };
+  } catch (err) {
+    console.error('[Launcher play]', err.message);
+    return { ok: false, error: err.message, guildId: guild.id };
+  }
+}
+
+// Compatibilidad con el launcher actual (Electron), que escribe .play-trigger.
 let triggerBusy = false;
 setInterval(async () => {
   if (triggerBusy || !client.isReady() || !fs.existsSync(TRIGGER)) return;
@@ -149,30 +219,64 @@ setInterval(async () => {
   try {
     const query = fs.readFileSync(TRIGGER, 'utf8').trim();
     fs.unlinkSync(TRIGGER);
-    if (!query) return;
-    console.log(`[Launcher] Play trigger: ${query}`);
-
-    const target = pickLauncherTarget();
-    if (!target) {
-      console.error('[Launcher] No hay ningún canal de voz con gente donde reproducir.');
-      return;
-    }
-    const { guild, voiceChannel, textChannel } = target;
-    const fakeMsg = {
-      guildId: guild.id,
-      guild,
-      channel: textChannel,
-      author:  { username: 'Launcher', bot: false },
-      member:  { voice: { channel: voiceChannel } },
-      reply:   (d) => textChannel.send(d),
-    };
-    await play(fakeMsg, query.split(/\s+/)).catch(e => console.error('[Launcher play]', e.message));
+    if (query) await playFromLauncher(query);
   } catch (err) {
     console.error('[Trigger]', err.message);
   } finally {
     triggerBusy = false;
   }
 }, 500);
+
+// ── API local para el launcher ────────────────────────────────────────────────
+
+function queueFor(guildId) {
+  if (guildId) return getQueue(guildId);
+  return allQueues().find(q => q.current) ?? allQueues()[0] ?? null;
+}
+
+const apiAdapter = {
+  health: () => ({
+    ok:        client.isReady(),
+    version:   VERSION,
+    uptimeSec: Math.round((Date.now() - startedAt) / 1000),
+    user:      client.user?.tag ?? null,
+    guilds:    client.guilds.cache.size,
+    node:      process.version,
+    ytdlp:     { path: YTDLP, version: ytdlpVersion, autoUpdate: config.ytdlp.autoUpdate },
+  }),
+
+  status: () => ({
+    ready:  client.isReady(),
+    queues: allQueues().map(q => ({ ...q.snapshot(), guildName: client.guilds.cache.get(q.guildId)?.name ?? null })),
+  }),
+
+  play: (query, guildId) => {
+    if (!client.isReady()) return { ok: false, error: 'El bot aún no está conectado a Discord.' };
+    return playFromLauncher(query, guildId);
+  },
+
+  control: (action, guildId) => {
+    const q = queueFor(guildId);
+    if (!q?.current) return { ok: false, error: 'No hay nada sonando.' };
+    switch (action) {
+      case 'skip':   q.skip();   break;
+      case 'stop':   q.stop();   break;
+      case 'pause':  q.pause();  break;
+      case 'resume': q.resume(); break;
+    }
+    return { ok: true, guildId: q.guildId };
+  },
+};
+
+async function startLauncherApi() {
+  try {
+    api = await startApi({ host: config.api.host, port: config.api.port, bus, adapter: apiAdapter, logger });
+    api.writeInfoFile(config.api.infoFile);
+    console.log(`[API] Escuchando en http://${config.api.host}:${api.port} (token en ${config.api.infoFile})`);
+  } catch (err) {
+    console.error('[API] No se pudo arrancar:', err.message);
+  }
+}
 
 // ── Apagado limpio ────────────────────────────────────────────────────────────
 // Linux: el launcher envía SIGTERM. Windows no tiene SIGTERM entre procesos, así
@@ -187,21 +291,24 @@ function shutdown(signal) {
   for (const guild of client.guilds.cache.values()) {
     try { getQueue(guild.id)?.stop(); } catch {}
   }
-  client.destroy().finally(() => process.exit(0));
+  try { guildSettings.flush(); } catch (err) { console.error('[Store]', err.message); }
+  try { if (api) fs.rmSync(config.api.infoFile, { force: true }); } catch {}
+  Promise.allSettled([api?.close(), client.destroy()])
+    .finally(() => exitWithLogs(0));
   setTimeout(() => process.exit(0), 3000).unref();
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT',  () => shutdown('SIGINT'));
 
-if (process.env.AYAME_LAUNCHER === '1') {
+if (config.launcher.fromLauncher) {
   require('readline').createInterface({ input: process.stdin })
     .on('line', line => { if (line.trim() === 'shutdown') shutdown('Stop del launcher'); })
     .on('close', () => shutdown('Cierre del launcher'));
 }
 
 // Sin sesión el bot no sirve de nada: se sale para que el launcher lo muestre.
-client.login(process.env.DISCORD_TOKEN).catch(err => {
+client.login(config.token).catch(err => {
   if (shuttingDown) return;
   console.error('❌ No se pudo iniciar sesión en Discord:', err.message);
-  process.exit(1);
+  exitWithLogs(1);
 });
