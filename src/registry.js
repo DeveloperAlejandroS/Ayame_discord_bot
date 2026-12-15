@@ -291,6 +291,15 @@ const COMMAND_DEFS = [
     toArgs: i => i.options.getBoolean('off') ? ['off'] : defined(i.options.getRole('role')?.id),
   },
   {
+    name: 'musicchannel', run: c.musicchannel,
+    description: 'Only use music in one channel (admins/DJ)',
+    options: b => b
+      .addChannelOption(o => o.setName('channel').setDescription('Text channel for music')
+        .addChannelTypes(ChannelType.GuildText))
+      .addBooleanOption(o => o.setName('off').setDescription('Allow music in any channel again')),
+    toArgs: i => i.options.getBoolean('off') ? ['off'] : defined(i.options.getChannel('channel')?.id),
+  },
+  {
     name: 'voteskip', run: c.voteskip,
     description: 'Turn vote skip on or off',
     options: b => b.addBooleanOption(o => o.setName('enabled').setDescription('On or off')),
@@ -300,6 +309,16 @@ const COMMAND_DEFS = [
     },
   },
 ];
+
+// Comandos de música: si el servidor tiene canal de música, solo van ahí.
+const MUSIC_COMMANDS = new Set([
+  'play', 'skip', 'forceskip', 'stop', 'pause', 'resume', 'queue', 'np', 'loop', 'back',
+  'search', 'sleep', 'grab', '247', 'sponsorblock', 'shuffle', 'volume', 'seek', 'replay',
+  'remove', 'move', 'clear', 'lyrics', 'filter', 'autoplay', 'restore', 'playlist',
+]);
+for (const d of COMMAND_DEFS) {
+  if (MUSIC_COMMANDS.has(d.name)) d.run = c.musicOnly(d.run);
+}
 
 /** Mapa nombre/alias → handler para los comandos con prefijo. */
 const PREFIX_COMMANDS = Object.assign(Object.create(null), Object.fromEntries(
@@ -321,4 +340,4 @@ function slashCommandData() {
   });
 }
 
-module.exports = { COMMAND_DEFS, PREFIX_COMMANDS, BY_NAME, slashCommandData };
+module.exports = { COMMAND_DEFS, PREFIX_COMMANDS, BY_NAME, MUSIC_COMMANDS, slashCommandData };

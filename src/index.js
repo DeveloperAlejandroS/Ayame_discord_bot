@@ -34,6 +34,7 @@ const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, Permission
 const { setRandomStatus, NAME, mentionReply } = require('./personality');
 const {
   play, handleButton, handleHelpButton, handleSearchSelect, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
+  musicChannelOf,
 } = require('./commands');
 const { PREFIX_COMMANDS: COMMANDS } = require('./registry');
 const { registerGuildCommands, runSlashCommand, handleAutocomplete } = require('./slash');
@@ -159,7 +160,7 @@ async function restoreSavedQueues() {
     if (!saved || !guild) { if (!saved) queueStore.remove(guildId); continue; }
     if (getQueue(guildId)) continue;
     const voiceChannel = guild.channels.cache.get(saved.voiceChannelId);
-    const textChannel  = guild.channels.cache.get(saved.textChannelId);
+    const textChannel  = musicChannelOf(guild) ?? guild.channels.cache.get(saved.textChannelId);
     const listeners = voiceChannel?.members?.filter(m => !m.user.bot).size ?? 0;
     if (!listeners || !canSend(textChannel, guild.members.me)) {
       console.log(`[Restore] Cola guardada en "${guild.name}" sin oyentes ahora; queda para !restore.`);
@@ -279,7 +280,7 @@ function pickLauncherTarget(guildId) {
         c.type === ChannelType.GuildVoice && c.members.some(m => !m.user.bot));
     if (!voiceChannel) continue;
 
-    const preferred = [config.launcher.textChannelId, getLastTextChannelId(guild.id)]
+    const preferred = [guildSettings.get(guild.id).musicChannelId, config.launcher.textChannelId, getLastTextChannelId(guild.id)]
       .map(id => id && guild.channels.cache.get(id))
       .find(c => canSend(c, me));
     const textChannel = preferred ?? guild.channels.cache.find(c => canSend(c, me));
@@ -354,6 +355,7 @@ bus.on('skip',  () => { sessionStats.skips++; });
 // Ajustes de servidor que el launcher puede cambiar (lo mismo que !alerts).
 const LAUNCHER_SETTINGS = {
   alertsChannelId:  v => v === null || (typeof v === 'string' && /^\d{5,25}$/.test(v)),
+  musicChannelId:   v => v === null || (typeof v === 'string' && /^\d{5,25}$/.test(v)),
   alertFreeGames:   v => typeof v === 'boolean',
   alertDeals:       v => typeof v === 'boolean',
   dealsMinDiscount: v => Number.isInteger(v) && v >= 50 && v <= 95,
@@ -427,7 +429,8 @@ const apiAdapter = {
       if (!valid(value)) return { ok: false, error: `Valor no válido para "${key}".` };
       clean[key] = value;
     }
-    if (clean.alertsChannelId && !client.guilds.cache.get(guildId).channels.cache.has(clean.alertsChannelId)) {
+    const chans = client.guilds.cache.get(guildId).channels.cache;
+    if ((clean.alertsChannelId && !chans.has(clean.alertsChannelId)) || (clean.musicChannelId && !chans.has(clean.musicChannelId))) {
       return { ok: false, error: 'Ese canal no es de este servidor.' };
     }
     return { ok: true, settings: guildSettings.set(guildId, clean) };

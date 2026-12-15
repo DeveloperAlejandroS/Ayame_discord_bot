@@ -1292,6 +1292,67 @@ function dj(message, args) {
   return message.reply({ embeds: [infoEmbed('🎧 DJ Role Set~!', `<@&${role.id}> can now control the music~ 🎶`, 'success')] });
 }
 
+// ── Canal de música ───────────────────────────────────────────────────────────
+
+const MUSIC_CHANNEL_NOTICE_MS = 8000;
+
+/** Canal de música del servidor si está puesto y Ayame puede escribir en él. */
+function musicChannelOf(guild) {
+  const id = guild && guildSettings.get(guild.id).musicChannelId;
+  const ch = id && guild.channels.cache.get(id);
+  return ch?.isTextBased?.() ? ch : null;
+}
+
+/**
+ * ¿Se puede usar un comando de música aquí? Si hay canal de música y es otro,
+ * avisa (efímero en la barra; con prefijo, el aviso se borra solo) y da false.
+ */
+async function inMusicChannel(message) {
+  const id = message.guild && guildSettings.get(message.guildId).musicChannelId;
+  if (!id || message.channel?.id === id) return true;
+  if (!message.guild.channels.cache.has(id)) return true; // canal borrado: no bloquear
+  const text = `🎵 Music lives in <#${id}>~ Ask me there!`;
+  if (message.isInteraction) {
+    await message.reply({ content: text, flags: MessageFlags.Ephemeral }).catch(() => {});
+  } else {
+    const sent = await message.reply({ content: text, allowedMentions: { repliedUser: false } }).catch(() => null);
+    if (sent) {
+      const t = setTimeout(() => sent.delete().catch(() => {}), MUSIC_CHANNEL_NOTICE_MS);
+      t.unref?.();
+    }
+  }
+  return false;
+}
+
+/** Envuelve un comando de música para que solo funcione en su canal. */
+function musicOnly(run) {
+  return async (message, args) => {
+    if (!(await inMusicChannel(message))) return;
+    return run(message, args);
+  };
+}
+
+function musicchannel(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  if (!args.length) {
+    return message.reply({ embeds: [infoEmbed('🎵 Music Channel', settings.musicChannelId
+      ? `Music commands and messages only go to <#${settings.musicChannelId}>~\nTurn it off with \`${settings.prefix}musicchannel off\``
+      : `Music works in any channel~\nSet one with \`${settings.prefix}musicchannel #channel\``)] });
+  }
+  if (!isAdmin(message.member) && !isDJ(message.member, settings)) return message.reply({ embeds: [ADMIN_ONLY] });
+  if (/^(off|none|no)$/i.test(args[0])) {
+    guildSettings.set(message.guildId, { musicChannelId: null });
+    return message.reply({ embeds: [infoEmbed('🎵 Music Channel Off', 'Music works in any channel again~! 💕', 'success')] });
+  }
+  const id = args[0].replace(/\D/g, '');
+  const ch = id && message.guild.channels.cache.get(id);
+  if (!ch?.isTextBased?.()) {
+    return message.reply({ embeds: [errorEmbed('Channel Not Found', `Mention a text channel~! \`${settings.prefix}musicchannel #music\``)] });
+  }
+  guildSettings.set(message.guildId, { musicChannelId: ch.id });
+  return message.reply({ embeds: [infoEmbed('🎵 Music Channel Set~!', `From now on music lives in <#${ch.id}>~ 🎶`, 'success')] });
+}
+
 function voteskip(message, args) {
   const settings = guildSettings.get(message.guildId);
   if (!args.length) {
@@ -1421,5 +1482,6 @@ module.exports = {
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
   lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist, alerts,
   back, sleep, grab, search, stay247, sponsorblockCmd, handleSearchSelect,
+  musicchannel, musicOnly, musicChannelOf,
   handleButton, handleHelpButton, helpEmbed, getQueue, ensureQueue, controlGuard, denyEmbed, allQueues, getLastTextChannelId,
 };
