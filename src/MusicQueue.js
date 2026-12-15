@@ -17,7 +17,7 @@ const { config } = require('./config');
 const bus = require('./bus');
 const { getFilter } = require('./filters');
 const { resolveRelated } = require('./resolver');
-const { StreamUrlCache, isPermanentError, failureReason } = require('./streamUrl');
+const { StreamUrlCache, isPermanentError, failureReason, waitMsFor } = require('./streamUrl');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -198,6 +198,13 @@ function createTrackStream(url, opts = {}, { cache = streamUrls, direct = config
     }
     if (killed) return;
     if (input) {
+      // URL recién pedida: YouTube puede no servirla hasta dentro de unos segundos (403 antes).
+      const wait = waitMsFor(input);
+      if (wait > 0) {
+        console.debug(`[Stream] La URL estará disponible en ${wait} ms; espero`);
+        await new Promise(r => setTimeout(r, wait));
+        if (killed) return;
+      }
       if (await run(spawnDirect(input, opts, note)) || killed) return end();
       cache.invalidate(url);
       console.debug('[Stream] ffmpeg no pudo abrir la URL directa; pruebo con yt-dlp → ffmpeg');

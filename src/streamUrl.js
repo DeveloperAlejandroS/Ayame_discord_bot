@@ -16,6 +16,7 @@ const DEFAULT_TTL_MS    = 30 * 60 * 1000; // URLs sin `expire=`
 const DEFAULT_MARGIN_MS = 5 * 60 * 1000;  // se renueva 5 min antes de caducar
 const NEGATIVE_TTL_MS   = 10 * 60 * 1000; // vídeos que no se pueden reproducir
 const RESOLVE_TIMEOUT_MS = 20_000;
+const MAX_WAIT_MS        = 15_000; // como mucho se espera esto a que la URL esté disponible
 
 /**
  * Momento (ms unix) en que caduca una URL de googlevideo, o null si no lo dice.
@@ -39,9 +40,15 @@ function parseExpiry(url) {
 }
 
 /**
- * Interpreta la salida de `yt-dlp --print urls --print %(http_headers)j`.
+ * Interpreta la salida de
+ * `yt-dlp --print urls --print %(http_headers)j --print %(available_at)s`.
+ *
+ * `availableAt` (ms unix o null): YouTube da algunas URLs (cliente tv) que no
+ * se pueden abrir hasta unos segundos después; antes devuelven 403. yt-dlp lo
+ * respeta ("Sleeping 4.00 seconds as required by the site"); ffmpeg no, así
+ * que hay que esperar nosotros.
  * @param {string[]} lines
- * @returns {{ url: string, headers: Record<string, string> }}
+ * @returns {{ url: string, headers: Record<string, string>, availableAt: number|null }}
  */
 function parseResolveOutput(lines) {
   const clean = lines.map(l => l.trim()).filter(Boolean);
@@ -60,7 +67,16 @@ function parseResolveOutput(lines) {
       headers = {};
     }
   }
-  return { url, headers };
+  const at = clean.find(l => /^\d{9,11}(\.\d+)?$/.test(l));
+  const availableAt = at ? Math.round(Number(at) * 1000) : null;
+  return { url, headers, availableAt };
+}
+
+/** Milisegundos que faltan para poder abrir la URL (0 si ya se puede). */
+function waitMsFor(entry, now = Date.now()) {
+  const at = entry?.availableAt;
+  if (!Number.isFinite(at)) return 0;
+  return Math.min(MAX_WAIT_MS, Math.max(0, at - now));
 }
 
 // Errores de yt-dlp que no se arreglan reintentando por otro camino.
@@ -116,7 +132,7 @@ function resolveStreamUrl(pageUrl, timeoutMs = RESOLVE_TIMEOUT_MS) {
     const args = [
       ...YTDLP_BASE_ARGS,
       '-f', 'bestaudio', '--no-playlist', '--no-warnings',
-      '--print', 'urls', '--print', '%(http_headers)j',
+      '--print', 'urls', '--print', '%(http_headers)j', '--print', '%(available_at)s',
       '--', pageUrl,
     ];
     let proc;
@@ -181,7 +197,7 @@ class StreamUrlCache {
       this._entries.delete(key);
       return null;
     }
-    return { url: e.url, headers: e.headers };
+    return { url: e.url, headers: e.headers, availableAt: e.availableAt ?? null };
   }
 
   /** Error recordado de una pista que no se puede reproducir, o null. */
@@ -193,9 +209,9 @@ class StreamUrlCache {
     return e.error;
   }
 
-  set(pageUrl, { url, headers = {} }) {
+  set(pageUrl, { url, headers = {}, availableAt = null }) {
     const expiresAt = parseExpiry(url) ?? this.now() + this.ttlMs;
-    this._store(pageUrl, { url, headers, expiresAt });
+    this._store(pageUrl, { url, headers, expiresAt, availableAt });
   }
 
   invalidate(pageUrl) {
@@ -219,7 +235,7 @@ class StreamUrlCache {
       .then(() => this.resolver(pageUrl))
       .then(res => {
         this.set(pageUrl, res);
-        return this.get(pageUrl) ?? { url: res.url, headers: res.headers ?? {} };
+        return this.get(pageUrl) ?? { url: res.url, headers: res.headers ?? {}, availableAt: res.availableAt ?? null };
       }, err => {
         const msg = err?.message ?? String(err);
         if (isPermanentError(msg)) {
@@ -257,6 +273,7 @@ class StreamUrlCache {
 module.exports = {
   parseExpiry,
   parseResolveOutput,
+  waitMsFor,
   isPermanentError,
   failureReason,
   resolveStreamUrl,

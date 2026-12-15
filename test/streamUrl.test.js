@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 const log = console.log; console.log = () => {};
 const {
-  parseExpiry, parseResolveOutput, isPermanentError, failureReason, cacheKey, StreamUrlCache,
+  parseExpiry, parseResolveOutput, waitMsFor, isPermanentError, failureReason, cacheKey, StreamUrlCache,
 } = require('../src/streamUrl');
 const MusicQueue = require('../src/MusicQueue');
 console.log = log;
@@ -190,4 +190,17 @@ test('createTrackStream: vídeo no disponible → termina sin audio y sin lanzar
 
 test('friendlyError reconoce "This video is unavailable"', () => {
   assert.match(MusicQueue.friendlyError('ERROR: [youtube] x: This video is unavailable'), /unavailable/);
+});
+
+test('available_at: se lee de la salida y se espera hasta esa hora', () => {
+  const r = parseResolveOutput([GV(1), '{"User-Agent":"x"}', '1797335808']);
+  assert.equal(r.availableAt, 1797335808000);
+  assert.equal(parseResolveOutput([GV(1), '{}', 'NA']).availableAt, null);
+  assert.equal(waitMsFor({ availableAt: 10_000 }, 6_000), 4_000);
+  assert.equal(waitMsFor({ availableAt: 10_000 }, 12_000), 0);
+  assert.equal(waitMsFor({ availableAt: null }), 0);
+  assert.equal(waitMsFor({ availableAt: 100_000 }, 0), 15_000); // con tope
+  const c = new StreamUrlCache({ now: () => 0 });
+  c.set('https://www.youtube.com/watch?v=abcdefghijk', { url: GV(9999999999), headers: {}, availableAt: 3000 });
+  assert.equal(c.get('https://youtu.be/abcdefghijk').availableAt, 3000);
 });
