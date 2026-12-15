@@ -189,3 +189,11 @@ test('avisos pausados: no se publican', async () => {
   assert.deepEqual(await alerts.run(), {});
   assert.equal(sent.length, 0);
 });
+
+test('start programa la primera revisión y stop la cancela', () => {
+  const alerts = new Alerts({ client: { guilds: { cache: new Map() } }, settings: { get: () => ({}) }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ayame-al-')), now: () => 1000 });
+  alerts.start(3);
+  assert.equal(alerts.nextRunAt, 61_000);
+  alerts.stop();
+  assert.equal(alerts.nextRunAt, null);
+});

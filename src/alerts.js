@@ -211,15 +211,17 @@ class Alerts {
     this.stop();
     this.everyHours = everyHours;
     const schedule = ms => {
-      this.nextCheck = new Date(this.now() + ms).toISOString();
+      this.nextRunAt = this.now() + ms;
+      this.nextCheck = new Date(this.nextRunAt).toISOString();
       this._timer = setTimeout(tick, ms);
       this._timer.unref?.();
     };
-    const tick = () => this.run().finally(() => schedule(everyHours * 3600 * 1000));
+    const tick = () => this.run().then(r => { this.lastRunAt = this.now(); this.lastResults = r; })
+      .finally(() => schedule(everyHours * 3600 * 1000));
     schedule(60_000);
   }
 
-  stop() { clearTimeout(this._timer); this._timer = null; this.nextCheck = null; }
+  stop() { clearTimeout(this._timer); this._timer = null; this.nextCheck = null; this.nextRunAt = null; }
 
   // ── Para la API del launcher ──────────────────────────────────────────────
 

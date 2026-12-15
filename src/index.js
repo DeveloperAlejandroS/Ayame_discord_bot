@@ -305,6 +305,18 @@ function readyAlerts() {
   if (!a) throw new HttpError(503, 'los avisos aún se están preparando; prueba en un momento');
   return a;
 }
+// Contadores de la sesión para el launcher.
+const sessionStats = { songs: 0, skips: 0 };
+bus.on('track', () => { sessionStats.songs++; });
+bus.on('skip',  () => { sessionStats.skips++; });
+
+// Ajustes de servidor que el launcher puede cambiar (lo mismo que !alerts).
+const LAUNCHER_SETTINGS = {
+  alertsChannelId:  v => v === null || (typeof v === 'string' && /^\d{5,25}$/.test(v)),
+  alertFreeGames:   v => typeof v === 'boolean',
+  alertDeals:       v => typeof v === 'boolean',
+  dealsMinDiscount: v => Number.isInteger(v) && v >= 50 && v <= 95,
+};
 
 const apiAdapter = {
   health: async () => ({
@@ -316,6 +328,9 @@ const apiAdapter = {
     node:      process.version,
     ytdlp:     { path: YTDLP, version: ytdlpVersion, autoUpdate: config.ytdlp.autoUpdate },
     ffmpeg:    await getFfmpegVersion(),
+    pingMs:    client.isReady() && client.ws.ping >= 0 ? Math.round(client.ws.ping) : null,
+    stats:     { ...sessionStats },
+    alerts:    { nextRunAt: getAlerts()?.nextRunAt ?? null, lastRunAt: getAlerts()?.lastRunAt ?? null, everyHours: config.alertsEveryHours },
   }),
 
   updateYtdlp: async () => {
@@ -338,6 +353,49 @@ const apiAdapter = {
   },
 
   alertsConfig: (guildId, patch) => readyAlerts().configure(guildId, patch),
+
+  guilds: () => [...client.guilds.cache.values()].map(g => {
+    const cfg = guildSettings.get(g.id);
+    const me  = g.members.me;
+    const textChannels = [...g.channels.cache.values()]
+      .filter(c => c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement)
+      .filter(c => !me || c.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]))
+      .sort((a, b) => a.rawPosition - b.rawPosition)
+      .map(c => ({ id: c.id, name: c.name }));
+    return {
+      id: g.id,
+      name: g.name,
+      iconUrl: g.iconURL({ size: 64 }) ?? null,
+      memberCount: g.memberCount,
+      settings: {
+        prefix: cfg.prefix, alertsChannelId: cfg.alertsChannelId, alertFreeGames: cfg.alertFreeGames,
+        alertDeals: cfg.alertDeals, dealsMinDiscount: cfg.dealsMinDiscount, volume: cfg.volume, autoplay: cfg.autoplay,
+      },
+      textChannels,
+    };
+  }),
+
+  updateSettings: (guildId, patch) => {
+    if (!client.guilds.cache.has(guildId)) return { ok: false, error: 'El bot no está en ese servidor.' };
+    const clean = {};
+    for (const [key, value] of Object.entries(patch ?? {})) {
+      const valid = LAUNCHER_SETTINGS[key];
+      if (!valid) return { ok: false, error: `"${key}" no se puede cambiar desde el launcher.` };
+      if (!valid(value)) return { ok: false, error: `Valor no válido para "${key}".` };
+      clean[key] = value;
+    }
+    if (clean.alertsChannelId && !client.guilds.cache.get(guildId).channels.cache.has(clean.alertsChannelId)) {
+      return { ok: false, error: 'Ese canal no es de este servidor.' };
+    }
+    return { ok: true, settings: guildSettings.set(guildId, clean) };
+  },
+
+  runAlerts: async guildId => {
+    const alerts = getAlerts();
+    if (!alerts || !client.isReady()) return { ok: false, error: 'El bot aún no está conectado a Discord.' };
+    const results = await alerts.run({ guildIds: guildId ? [guildId] : undefined });
+    return { ok: true, results };
+  },
 
   status: () => ({
     ready:  client.isReady(),

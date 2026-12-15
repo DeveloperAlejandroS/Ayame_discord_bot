@@ -227,3 +227,22 @@ test('rutas nuevas sin token → 401', async (t) => {
     assert.equal((await fetch(base + p, { method })).status, 401, p);
   }
 });
+
+test('guilds, settings y alerts/run', async (t) => {
+  const seen = [];
+  const { req } = await start(t, {
+    guilds: () => [{ id: '123456', name: 'Cueva' }],
+    updateSettings: (g, s) => { seen.push(['settings', g, s]); return { ok: true }; },
+    runAlerts: (g) => { seen.push(['run', g]); return { ok: true, results: {} }; },
+  });
+  assert.deepEqual(await (await req('/guilds')).json(), [{ id: '123456', name: 'Cueva' }]);
+
+  const bad = await req('/settings', { method: 'POST', body: JSON.stringify({ guildId: 'x', settings: {} }) });
+  assert.equal(bad.status, 400);
+  const ok = await req('/settings', { method: 'POST', body: JSON.stringify({ guildId: '123456', settings: { alertDeals: true } }) });
+  assert.equal(ok.status, 200);
+
+  const run = await req('/alerts/run', { method: 'POST', body: JSON.stringify({ guildId: '123456' }) });
+  assert.equal(run.status, 200);
+  assert.deepEqual(seen, [['settings', '123456', { alertDeals: true }], ['run', '123456']]);
+});
