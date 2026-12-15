@@ -60,7 +60,7 @@ const fs     = require('fs');
 const { FILTERS } = require('./filters');
 
 const MAX_BODY = 16 * 1024;
-const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume', 'volume', 'seek', 'replay', 'remove', 'move', 'clear', 'filter', 'autoplay']);
+const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume', 'volume', 'seek', 'replay', 'remove', 'move', 'clear', 'filter', 'autoplay', 'back', 'loop', 'sleep']);
 const FILTER_NAMES = Object.freeze(Object.keys(FILTERS));
 const SNOWFLAKE = /^\d{5,25}$/;
 const HISTORY_DEFAULT = 30;

@@ -13,6 +13,8 @@ const DEFAULTS = Object.freeze({
   voteSkip: true,          // con 3 o más oyentes, !skip pide votos
   volume:   100,           // volumen por defecto (%)
   autoplay: false,         // al acabar la cola, seguir con canciones parecidas
+  stay247:  false,         // se queda en el canal de voz aunque no suene nada
+  sponsorBlock: true,      // salta las partes sin música de los videoclips
   alertsChannelId: null,   // canal de avisos (null = sin avisos)
   alertsEnabled:   true,   // pausa los avisos sin olvidar el canal (launcher)
   alertFreeGames:  true,   // juegos gratis de Epic

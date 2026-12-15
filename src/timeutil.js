@@ -37,3 +37,26 @@ function formatClock(totalSeconds) {
 }
 
 module.exports = { parseClock, parseSeek, formatClock };
+
+/**
+ * Duración escrita a mano → milisegundos: "30m", "1h", "1h30m", "90s", "45"
+ * (sin unidad = minutos) o "1:30" (h:mm). null si no se entiende.
+ * @param {string} text
+ */
+function parseDuration(text) {
+  const t = String(text ?? '').trim().toLowerCase().replace(/\s+/g, '');
+  if (!t) return null;
+  if (/^\d+$/.test(t)) return Number(t) * 60_000;
+  const clock = /^(\d+):([0-5]\d)$/.exec(t);
+  if (clock) return (Number(clock[1]) * 60 + Number(clock[2])) * 60_000;
+  const re = /(\d+(?:\.\d+)?)(d|h|m|min|s|seg)/g;
+  let ms = 0, used = '', m;
+  while ((m = re.exec(t))) {
+    const n = Number(m[1]);
+    ms += n * { d: 86_400_000, h: 3_600_000, m: 60_000, min: 60_000, s: 1000, seg: 1000 }[m[2]];
+    used += m[0];
+  }
+  return used === t && ms > 0 ? Math.round(ms) : null;
+}
+
+module.exports.parseDuration = parseDuration;

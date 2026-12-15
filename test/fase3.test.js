@@ -20,10 +20,10 @@ console.log = log;
 const track = n => ({ title: `T${n}`, url: `https://www.youtube.com/watch?v=id${n}`, duration: '3:00', durationSec: 180, thumbnail: 'x', requester: 'a', requesterId: '1' });
 
 test('filtros: ffmpeg recibe el -af y los nombres raros no valen', () => {
-  const args = MusicQueue.ffmpegArgs({ filter: 'nightcore', seekSec: 10 });
+  const args = MusicQueue.ffmpegArgs({ filter: 'nightcore', seekSec: 10, normalize: false });
   assert.equal(args[args.indexOf('-af') + 1], FILTERS.nightcore.af);
   assert.ok(args.indexOf('-ss') < args.indexOf('-i'));
-  assert.equal(MusicQueue.ffmpegArgs({ filter: 'toString' }).includes('-af'), false);
+  assert.equal(MusicQueue.ffmpegArgs({ filter: 'toString', normalize: false }).includes('-af'), false);
   assert.equal(getFilter('__proto__'), null);
 });
 

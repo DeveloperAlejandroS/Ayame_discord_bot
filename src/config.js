@@ -53,6 +53,10 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
     audio: Object.freeze({
       // ffmpeg lee la URL directa del audio (más rápido); false = siempre yt-dlp → ffmpeg
       directUrl: bool(env.AUDIO_DIRECT_URL, true),
+      // iguala el volumen entre canciones (filtro loudnorm de ffmpeg)
+      normalize: bool(env.AUDIO_NORMALIZE, true),
+      // salta las partes sin música de los videoclips (SponsorBlock)
+      sponsorBlock: bool(env.SPONSORBLOCK, true),
     }),
 
     api: Object.freeze({

@@ -33,7 +33,7 @@ const fs   = require('fs');
 const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { setRandomStatus, NAME }       = require('./personality');
 const {
-  play, handleButton, handleHelpButton, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
+  play, handleButton, handleHelpButton, handleSearchSelect, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
 } = require('./commands');
 const { PREFIX_COMMANDS: COMMANDS } = require('./registry');
 const { registerGuildCommands, runSlashCommand, handleAutocomplete } = require('./slash');
@@ -191,6 +191,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isButton()) {
       if (interaction.customId.startsWith('player_')) return await handleButton(interaction);
       if (interaction.customId.startsWith('help_'))   return await handleHelpButton(interaction);
+    }
+    if (interaction.isStringSelectMenu() && interaction.customId.startsWith('search_')) {
+      return await handleSearchSelect(interaction);
     }
   } catch (err) {
     console.error(`[Interaction: ${interaction.commandName ?? interaction.customId}]`, err.message);
@@ -446,6 +449,22 @@ const apiAdapter = {
         q.autoplay = !!body.enabled;
         guildSettings.set(q.guildId, { autoplay: q.autoplay });
         break;
+      case 'back':
+        if (!q.back()) return { ok: false, error: 'No hay canción anterior.' };
+        break;
+      case 'loop': {
+        const mode = body.mode;
+        if (!['off', 'track', 'queue'].includes(mode)) return { ok: false, error: '"mode" debe ser off, track o queue.' };
+        q.looping = mode === 'track';
+        q.loopQueue = mode === 'queue';
+        break;
+      }
+      case 'sleep': {
+        const min = num(body.minutes);
+        if (min === null || min < 0 || min > 720) return { ok: false, error: '"minutes" debe ir de 0 (quitar) a 720.' };
+        q.setSleep(min ? min * 60_000 : null);
+        break;
+      }
     }
     return { ok: true, guildId: q.guildId, state: q.snapshot() };
   },

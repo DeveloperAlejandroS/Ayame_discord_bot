@@ -40,7 +40,46 @@ const COMMAND_DEFS = [
   { name: 'resume', run: c.resume, description: 'Resume the music' },
   { name: 'queue', aliases: ['q'], run: c.showQueue, description: 'Show the queue' },
   { name: 'np', aliases: ['nowplaying'], run: c.nowPlaying, description: 'Show the current song with buttons' },
-  { name: 'loop', run: c.loop, description: 'Loop the current song' },
+  {
+    name: 'loop', run: c.loop,
+    description: 'Repeat the song or the whole queue',
+    options: b => b.addStringOption(o => o.setName('mode').setDescription('What to repeat').addChoices(
+      { name: '🔂 This song', value: 'song' }, { name: '🔁 Whole queue', value: 'queue' }, { name: '❌ Off', value: 'off' },
+    )),
+    toArgs: i => defined(str(i, 'mode')),
+  },
+  { name: 'back', aliases: ['prev', 'previous'], run: c.back, description: 'Go back to the previous song' },
+  {
+    name: 'search', run: c.search,
+    description: 'Search YouTube and pick from 5 results',
+    options: b => b.addStringOption(o => o.setName('query').setDescription('Song name').setRequired(true).setMaxLength(200)),
+    toArgs: i => str(i, 'query').split(/\s+/),
+  },
+  {
+    name: 'sleep', run: c.sleep,
+    description: 'Stop the music after a while (30m, 1h...)',
+    options: b => b.addStringOption(o => o.setName('time').setDescription('30m, 1h, 1h30m or off').setMaxLength(12)),
+    toArgs: i => defined(str(i, 'time')),
+  },
+  { name: 'grab', aliases: ['save'], run: c.grab, description: 'DM yourself the current song' },
+  {
+    name: '247', run: c.stay247,
+    description: 'Stay in voice 24/7 even with nothing playing',
+    options: b => b.addBooleanOption(o => o.setName('enabled').setDescription('On or off')),
+    toArgs: i => {
+      const v = i.options.getBoolean('enabled');
+      return v === null ? [] : [v ? 'on' : 'off'];
+    },
+  },
+  {
+    name: 'sponsorblock', run: c.sponsorblockCmd,
+    description: 'Skip intros and talking in music videos',
+    options: b => b.addBooleanOption(o => o.setName('enabled').setDescription('On or off')),
+    toArgs: i => {
+      const v = i.options.getBoolean('enabled');
+      return v === null ? [] : [v ? 'on' : 'off'];
+    },
+  },
   { name: 'shuffle', run: c.shuffle, description: 'Shuffle the queue' },
   {
     name: 'volume', aliases: ['vol'], run: c.volume,

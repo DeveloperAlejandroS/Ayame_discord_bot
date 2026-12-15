@@ -9,11 +9,12 @@ const {
   isSoundCloudSet, fetchSoundCloudSet, resolveListLazy,
 } = require('./resolver');
 const { isSpotifyUrl, getSpotify, SpotifyError } = require('./spotify');
+const { searchTracks }                        = require('./resolver');
 const { reply, COLORS }                       = require('./personality');
 const {
   nowPlayingEmbed, pausedEmbed, addedEmbed,
   playlistEmbed, queueEmbed, errorEmbed,
-  infoEmbed, playerButtons, linkText,
+  infoEmbed, playerButtons, linkText, loopModeOf,
 } = require('./ui');
 const { guildSettings, queueStore, playlists } = require('./settings');
 const { PlaylistError }                       = require('./playlists');
@@ -21,7 +22,7 @@ const { FILTERS, getFilter }                  = require('./filters');
 const { findLyrics, splitLyrics }             = require('./lyrics');
 const { getAlerts }                           = require('./alerts');
 const { isAdmin, isDJ, canControl, listenersOf, votesNeeded } = require('./permissions');
-const { parseSeek, formatClock }              = require('./timeutil');
+const { parseSeek, formatClock, parseDuration } = require('./timeutil');
 
 /** @type {Map<string, MusicQueue>} guildId → MusicQueue */
 const queues = new Map();
@@ -129,6 +130,8 @@ async function ensureQueue(message, voiceChannel) {
     const settings = guildSettings.get(message.guildId);
     queue.volume   = settings.volume;
     queue.autoplay = settings.autoplay;
+    queue.stay247  = !!settings.stay247;
+    queue.sponsorBlock = settings.sponsorBlock !== false;
     queues.set(message.guildId, queue);
     try {
       await queue.connect(voiceChannel);
@@ -148,8 +151,7 @@ async function ensureQueue(message, voiceChannel) {
  */
 async function sendPlayerMessage(channel, queue, guildId) {
   const embed    = nowPlayingEmbed(queue.current, queue);
-  const buttons  = playerButtons(false, queue.looping);
-  const payload  = { embeds: [embed], components: [buttons] };
+  const payload  = { embeds: [embed], components: playerButtons(false, loopModeOf(queue)) };
 
   const existing = playerMessages.get(guildId);
   if (existing) {
@@ -171,8 +173,7 @@ async function updatePlayerMessage(channel, queue, guildId, paused = false) {
   try {
     const msg = await channel.messages.fetch(existing.messageId);
     const embed   = paused ? pausedEmbed(queue.current, queue) : nowPlayingEmbed(queue.current, queue);
-    const buttons = playerButtons(paused, queue.looping);
-    await msg.edit({ embeds: [embed], components: [buttons] });
+    await msg.edit({ embeds: [embed], components: playerButtons(paused, loopModeOf(queue)) });
   } catch { /* ignore */ }
 }
 
@@ -193,6 +194,15 @@ async function handleButton(interaction) {
 
   if (!q?.current) {
     return interaction.reply({ embeds: [errorEmbed('Nothing Playing', 'There\'s nothing playing right now~! 🥺')], flags: MessageFlags.Ephemeral });
+  }
+
+  if (interaction.customId === 'player_grab') {
+    const track = q.current;
+    const sent = await interaction.user.send({ embeds: [grabEmbed(track)] }).then(() => true, () => false);
+    return interaction.reply({
+      ...(sent ? grabPayload(track) : { embeds: [errorEmbed('DMs Closed', 'I can\'t DM you~ 🥺 Open your DMs for this server and try again!')] }),
+      flags: MessageFlags.Ephemeral,
+    });
   }
 
   // Solo quien está en el mismo canal de voz que el bot puede controlar
@@ -239,9 +249,20 @@ async function handleButton(interaction) {
     }
 
     case 'player_loop':
-      q.looping = !q.looping;
+      cycleLoop(q);
       await updatePlayerMessage(interaction.channel, q, interaction.guildId, q.isPaused());
       break;
+
+    case 'player_back': {
+      const prev = q.back();
+      if (!prev) {
+        await interaction.followUp({ embeds: [errorEmbed('Nothing Before', 'There\'s no previous song yet~! 🥺')], flags: MessageFlags.Ephemeral });
+        break;
+      }
+      await waitTrackStart(q);
+      await sendPlayerMessage(interaction.channel, q, interaction.guildId);
+      break;
+    }
 
     case 'player_stop':
       await clearPlayerMessage(interaction.channel, interaction.guildId);
@@ -515,20 +536,217 @@ function showQueue(message) {
 
 // ── !loop ─────────────────────────────────────────────────────────────────────
 
-async function loop(message) {
+/** off → canción → cola → off */
+function cycleLoop(q) {
+  const mode = loopModeOf(q);
+  setLoopMode(q, mode === 'off' ? 'track' : mode === 'track' ? 'queue' : 'off');
+}
+
+function setLoopMode(q, mode) {
+  q.looping   = mode === 'track';
+  q.loopQueue = mode === 'queue';
+  q._reportQueue?.(); // la precarga puede cambiar
+}
+
+const LOOP_TEXT = {
+  off:   ['🔁 Loop OFF~', 'Loop disabled~!', 'warning'],
+  track: ['🔂 Loop: this song~! 💕', 'Looping this song~! 🌸', 'success'],
+  queue: ['🔁 Loop: whole queue~! 💕', 'When the queue ends it starts again from the top~! 🌸', 'success'],
+};
+
+async function loop(message, args = []) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing to loop~!')] });
   const deny = controlGuard(message.member, q, message.guild);
   if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
-  q.looping = !q.looping;
+  const arg = String(args[0] ?? '').toLowerCase();
+  const wanted = { off: 'off', no: 'off', song: 'track', track: 'track', cancion: 'track', queue: 'queue', cola: 'queue', all: 'queue' }[arg];
+  if (wanted) setLoopMode(q, wanted); else cycleLoop(q);
   await updatePlayerMessage(message.channel, q, message.guildId, q.isPaused());
-  return message.reply({
-    embeds: [infoEmbed(
-      q.looping ? '🔁 Loop ON~! 💕' : '🔁 Loop OFF~',
-      q.looping ? 'Looping this song~! 🌸' : 'Loop disabled~!',
-      q.looping ? 'success' : 'warning'
-    )],
+  const [title, text, color] = LOOP_TEXT[loopModeOf(q)];
+  return message.reply({ embeds: [infoEmbed(title, text, color)] });
+}
+
+/** Espera a que empiece la siguiente pista (máx. 5 s). */
+function waitTrackStart(q, ms = 5000) {
+  return new Promise(resolve => {
+    const onStart = t => { clearTimeout(timer); resolve(t); };
+    const timer = setTimeout(() => { q.off('trackStart', onStart); resolve(null); }, ms);
+    q.once('trackStart', onStart);
   });
+}
+
+// ── !back ─────────────────────────────────────────────────────────────────────
+
+async function back(message) {
+  const q = getQueue(message.guildId);
+  if (!q) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  const prev = q.back();
+  if (!prev) return message.reply({ embeds: [errorEmbed('Nothing Before', 'There\'s no previous song yet~! 🥺')] });
+  await waitTrackStart(q);
+  await sendPlayerMessage(message.channel, q, message.guildId);
+  return message.reply({ embeds: [infoEmbed('⏮️ Going back~!', `Playing **${linkText(prev.title, prev.url)}** again 🌸`, 'success')] });
+}
+
+// ── !sleep ────────────────────────────────────────────────────────────────────
+
+async function sleep(message, args) {
+  const q = getQueue(message.guildId);
+  const p = guildSettings.get(message.guildId).prefix;
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
+  const arg = String(args[0] ?? '').toLowerCase();
+  if (!arg) {
+    if (!q.sleepAt) return message.reply({ embeds: [infoEmbed('😴 Sleep timer', `No timer set. Use \`${p}sleep 30m\` (or 1h, 1h30m, 45...).`)] });
+    return message.reply({ embeds: [infoEmbed('😴 Sleep timer', `I'll stop the music <t:${Math.floor(q.sleepAt / 1000)}:R>~ \`${p}sleep off\` to cancel.`)] });
+  }
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  if (['off', 'cancel', 'no'].includes(arg)) {
+    q.setSleep(null);
+    return message.reply({ embeds: [infoEmbed('😴 Sleep timer off~', 'The music keeps going 🎶', 'warning')] });
+  }
+  const ms = parseDuration(arg);
+  if (!ms || ms < 60_000 || ms > 12 * 3_600_000) {
+    return message.reply({ embeds: [errorEmbed('Bad Time', 'Give me a time between 1 minute and 12 hours, like `30m`, `1h` or `1h30m`~!')] });
+  }
+  const at = q.setSleep(ms);
+  return message.reply({ embeds: [infoEmbed('😴 Sleep timer set~!', `I'll stop the music <t:${Math.floor(at / 1000)}:R> (<t:${Math.floor(at / 1000)}:t>). Oyasumi~ 🌙`, 'success')] });
+}
+
+// ── !grab ─────────────────────────────────────────────────────────────────────
+
+function grabEmbed(track) {
+  return new EmbedBuilder()
+    .setColor(COLORS.primary)
+    .setAuthor({ name: '💾 Saved for you~!' })
+    .setTitle(String(track.title).slice(0, 256))
+    .setURL(track.url)
+    .setThumbnail(track.thumbnail || null)
+    .addFields({ name: 'Duration', value: track.duration || '?', inline: true })
+    .setTimestamp();
+}
+
+function grabPayload(track) {
+  return { embeds: [infoEmbed('💾 Grab', `I sent **${linkText(track.title, track.url)}** to your DMs~! 💌`, 'success')] };
+}
+
+async function grab(message) {
+  const q = getQueue(message.guildId);
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
+  const track = q.current;
+  try {
+    await message.author.send({ embeds: [grabEmbed(track)] });
+    return message.reply({ ...grabPayload(track), ...(message.isInteraction ? { flags: MessageFlags.Ephemeral } : {}) });
+  } catch {
+    return message.reply({ embeds: [errorEmbed('DMs Closed', 'I can\'t DM you~ 🥺 Open your DMs for this server and try again!')] });
+  }
+}
+
+// ── !search ───────────────────────────────────────────────────────────────────
+
+/** Resultados de cada búsqueda, para el menú (id → track). Se olvidan a los 10 min. */
+const searchResults = new Map();
+
+async function search(message, args) {
+  const query = args.join(' ').trim();
+  const p = guildSettings.get(message.guildId).prefix;
+  if (!query) return message.reply({ embeds: [errorEmbed('Missing Input', `What should I look for~? \`${p}search <song>\``)] });
+  if (!message.member?.voice?.channel) return message.reply({ embeds: [errorEmbed('Not in Voice', reply('noVoice'))] });
+  let tracks;
+  try {
+    tracks = await searchTracks(query, 5, 15_000);
+  } catch (err) {
+    console.error('[search]', err.message);
+    tracks = [];
+  }
+  if (!tracks.length) return message.reply({ embeds: [errorEmbed('Not Found', 'I couldn\'t find anything~ 🥺 Try other words!')] });
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  searchResults.set(id, { tracks, userId: message.author.id, at: Date.now() });
+  setTimeout(() => searchResults.delete(id), 10 * 60_000).unref?.();
+  const { StringSelectMenuBuilder } = require('discord.js');
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(`search_${id}`)
+    .setPlaceholder('Pick a song~ 🎵')
+    .addOptions(tracks.map((t, i) => ({
+      label: String(t.title).slice(0, 100),
+      description: `${t.duration || '?'}${t.channel ? ` · ${t.channel}` : ''}`.slice(0, 100),
+      value: String(i),
+      emoji: ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣'][i],
+    })));
+  const list = tracks.map((t, i) => `**${i + 1}.** ${linkText(t.title, t.url)} \`${t.duration || '?'}\``).join('\n');
+  return message.reply({
+    embeds: [infoEmbed(`🔍 Results for "${query.slice(0, 80)}"`, list)],
+    components: [new ActionRowBuilder().addComponents(menu)],
+  });
+}
+
+/** Alguien eligió una canción del menú de !search. */
+async function handleSearchSelect(interaction) {
+  const id = interaction.customId.slice('search_'.length);
+  const entry = searchResults.get(id);
+  if (!entry) {
+    return interaction.reply({ embeds: [errorEmbed('Too Late', 'That search expired~ Search again! 🌸')], flags: MessageFlags.Ephemeral });
+  }
+  const track = entry.tracks[Number(interaction.values[0])];
+  if (!track) return interaction.deferUpdate();
+  const member = await interaction.guild.members.fetch(interaction.user.id);
+  const voiceChannel = member.voice?.channel;
+  if (!voiceChannel) {
+    return interaction.reply({ embeds: [errorEmbed('Not in Voice', reply('noVoice'))], flags: MessageFlags.Ephemeral });
+  }
+  searchResults.delete(id);
+  await interaction.update({ components: [] }).catch(() => {});
+  lastTextChannels.set(interaction.guildId, interaction.channelId);
+  const msg = await interaction.channel.send({ embeds: [infoEmbed('🎵 Picked~!', `Adding **${linkText(track.title, track.url)}**... 🌸`)] });
+  const like = {
+    guildId: interaction.guildId, guild: interaction.guild, channel: interaction.channel,
+    member, author: interaction.user,
+  };
+  return playSingle(like, voiceChannel, msg, async () => ({ ...track }));
+}
+
+// ── !247 ──────────────────────────────────────────────────────────────────────
+
+function stay247(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  const arg = String(args[0] ?? '').toLowerCase();
+  if (arg && !['on', 'off'].includes(arg)) {
+    return message.reply({ embeds: [errorEmbed('Usage', `\`${settings.prefix}247 on\` or \`${settings.prefix}247 off\``)] });
+  }
+  if (arg && !isDJ(message.member, message.guild, settings)) {
+    return message.reply({ embeds: [errorEmbed('DJ Only', 'Only DJs can change 24/7 mode~! 🎀')] });
+  }
+  const enabled = arg ? arg === 'on' : !settings.stay247;
+  guildSettings.set(message.guildId, { stay247: enabled });
+  const q = getQueue(message.guildId);
+  if (q) {
+    q.stay247 = enabled;
+    if (!enabled && !q.current) q._armIdleTimer();
+  }
+  return message.reply({ embeds: [infoEmbed(
+    enabled ? '🌙 24/7 ON~!' : '🌙 24/7 OFF~',
+    enabled ? 'I\'ll stay in the voice channel even when nothing is playing~ 💕' : 'I\'ll leave after a while with nothing playing~',
+    enabled ? 'success' : 'warning')] });
+}
+
+// ── !sponsorblock ─────────────────────────────────────────────────────────────
+
+function sponsorblockCmd(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  const arg = String(args[0] ?? '').toLowerCase();
+  if (arg && !['on', 'off'].includes(arg)) {
+    return message.reply({ embeds: [errorEmbed('Usage', `\`${settings.prefix}sponsorblock on\` or \`off\``)] });
+  }
+  const enabled = arg ? arg === 'on' : !settings.sponsorBlock;
+  guildSettings.set(message.guildId, { sponsorBlock: enabled });
+  const q = getQueue(message.guildId);
+  if (q) q.sponsorBlock = enabled;
+  return message.reply({ embeds: [infoEmbed(
+    enabled ? '✂️ SponsorBlock ON~!' : '✂️ SponsorBlock OFF~',
+    enabled ? 'I\'ll skip intros, talking and other non-music parts of music videos~ 🎶' : 'Music videos play in full~',
+    enabled ? 'success' : 'warning')] });
 }
 
 // ── !shuffle ────────────────────────────────────────────────────────────────
@@ -549,7 +767,7 @@ function shuffle(message) {
 function nowPlaying(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
-  return message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: [playerButtons(q.isPaused(), q.looping)] });
+  return message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: playerButtons(q.isPaused(), loopModeOf(q)) });
 }
 
 // ── !volume ───────────────────────────────────────────────────────────────────
@@ -1013,7 +1231,13 @@ function helpLines(page, p) {
       c('volume [0-200]', 'show or set the volume'),
       c('seek <1:30 | 90 | +15 | -10>', 'jump in the song'),
       c('replay', 'restart the song'),
-      c('loop', 'loop the current song'),
+      c('search <song>', 'pick from 5 results'),
+      c('back', 'previous song (also the ⏮️ button)'),
+      c('loop [song | queue | off]', 'repeat the song or the whole queue'),
+      c('sleep <30m | 1h | off>', 'stop the music after a while'),
+      c('grab', 'DM yourself the current song (also the 💾 button)'),
+      c('247 [on | off]', 'stay in voice even with nothing playing'),
+      c('sponsorblock [on | off]', 'skip intros and talking in music videos'),
       c('filter [name | off]', 'audio filters: bassboost, nightcore, vaporwave, 8d...'),
       c('autoplay [on | off]', 'keep playing similar songs when the queue ends'),
       c('lyrics [song]', 'lyrics of the current song (or another)'),
@@ -1085,5 +1309,6 @@ module.exports = {
   play, skip, forceSkip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
   lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist, alerts,
+  back, sleep, grab, search, stay247, sponsorblockCmd, handleSearchSelect,
   handleButton, handleHelpButton, helpEmbed, getQueue, allQueues, getLastTextChannelId,
 };

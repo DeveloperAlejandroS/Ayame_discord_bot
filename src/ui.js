@@ -178,32 +178,59 @@ function infoEmbed(title, description, color = 'primary') {
 
 // ── Player buttons ────────────────────────────────────────────────────────────
 
-function playerButtons(paused = false, looping = false) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId('player_pause_resume')
-      .setEmoji(paused ? '▶️' : '⏸️')
-      .setLabel(paused ? 'Resume' : 'Pause')
-      .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
+/** Modo de repetición de una cola: 'off', 'track' (la canción) o 'queue' (toda la cola). */
+function loopModeOf(q) {
+  if (q?.looping) return 'track';
+  if (q?.loopQueue) return 'queue';
+  return 'off';
+}
 
-    new ButtonBuilder()
-      .setCustomId('player_skip')
-      .setEmoji('⏭️')
-      .setLabel('Skip')
-      .setStyle(ButtonStyle.Primary),
+const LOOP_LABEL = { off: 'Loop: OFF', track: 'Loop: Song', queue: 'Loop: Queue' };
 
-    new ButtonBuilder()
-      .setCustomId('player_loop')
-      .setEmoji('🔁')
-      .setLabel(looping ? 'Loop: ON' : 'Loop: OFF')
-      .setStyle(looping ? ButtonStyle.Success : ButtonStyle.Secondary),
+/**
+ * Botones del reproductor. `loop` acepta el modo ('off'|'track'|'queue') o un
+ * booleano (true = repetir canción), por compatibilidad.
+ */
+function playerButtons(paused = false, loop = 'off') {
+  const mode = loop === true ? 'track' : loop === false ? 'off' : loop;
+  return [
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('player_back')
+        .setEmoji('⏮️')
+        .setStyle(ButtonStyle.Secondary),
 
-    new ButtonBuilder()
-      .setCustomId('player_stop')
-      .setEmoji('⏹️')
-      .setLabel('Stop')
-      .setStyle(ButtonStyle.Danger),
-  );
+      new ButtonBuilder()
+        .setCustomId('player_pause_resume')
+        .setEmoji(paused ? '▶️' : '⏸️')
+        .setLabel(paused ? 'Resume' : 'Pause')
+        .setStyle(paused ? ButtonStyle.Success : ButtonStyle.Secondary),
+
+      new ButtonBuilder()
+        .setCustomId('player_skip')
+        .setEmoji('⏭️')
+        .setLabel('Skip')
+        .setStyle(ButtonStyle.Primary),
+
+      new ButtonBuilder()
+        .setCustomId('player_stop')
+        .setEmoji('⏹️')
+        .setStyle(ButtonStyle.Danger),
+    ),
+    new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId('player_loop')
+        .setEmoji(mode === 'track' ? '🔂' : '🔁')
+        .setLabel(LOOP_LABEL[mode] ?? LOOP_LABEL.off)
+        .setStyle(mode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success),
+
+      new ButtonBuilder()
+        .setCustomId('player_grab')
+        .setEmoji('💾')
+        .setLabel('Grab')
+        .setStyle(ButtonStyle.Secondary),
+    ),
+  ];
 }
 
 module.exports = {
@@ -218,4 +245,5 @@ module.exports = {
   errorEmbed,
   infoEmbed,
   playerButtons,
+  loopModeOf,
 };

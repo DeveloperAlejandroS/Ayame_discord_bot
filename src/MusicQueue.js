@@ -17,6 +17,7 @@ const { config } = require('./config');
 const bus = require('./bus');
 const { getFilter } = require('./filters');
 const { resolveRelated } = require('./resolver');
+const sponsorBlock = require('./sponsorblock');
 const { StreamUrlCache, isPermanentError, failureReason, waitMsFor } = require('./streamUrl');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -46,7 +47,10 @@ function headerLines(headers = {}) {
  * @param {{ seekSec?: number, filter?: string|null,
  *           input?: { url: string, headers?: Record<string, string> }|null }} opts
  */
-function ffmpegArgs({ seekSec = 0, filter = null, input = null } = {}) {
+// Volumen igualado: EBU R128 a -16 LUFS, en una pasada (sirve en directo).
+const NORMALIZE_AF = 'loudnorm=I=-16:TP=-1.5:LRA=11';
+
+function ffmpegArgs({ seekSec = 0, filter = null, input = null, normalize = config.audio.normalize } = {}) {
   const args = [];
   if (input?.url) {
     args.push('-nostdin', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
@@ -56,7 +60,8 @@ function ffmpegArgs({ seekSec = 0, filter = null, input = null } = {}) {
   if (seekSec > 0) args.push('-ss', String(seekSec)); // con tubería, ffmpeg descarta hasta ahí
   args.push('-i', input?.url ? input.url : 'pipe:0', '-vn');
   const f = getFilter(filter);
-  if (f) args.push('-af', f.af);
+  const af = [f?.af, normalize ? NORMALIZE_AF : null].filter(Boolean).join(',');
+  if (af) args.push('-af', af);
   args.push(
     '-f', 's16le', '-ar', '48000', '-ac', '2',
     '-loglevel', 'error', 'pipe:1',
@@ -267,6 +272,14 @@ class MusicQueue extends EventEmitter {
     this.tracks         = [];
     this.current        = null;
     this.looping        = false;
+    this.loopQueue      = false; // al acabar, la pista vuelve al final de la cola
+    this.played         = [];    // pistas ya sonadas, para ⏮ (las últimas 20)
+    this._backRequested = false;
+    this._sleepTimer    = null;
+    this.sleepAt        = null;  // ms unix en que se para la música (!sleep)
+    this.stay247        = false; // no se va del canal aunque no suene nada
+    this.sponsorBlock   = true;  // ajuste del servidor (además de SPONSORBLOCK en .env)
+    this._sbTimer       = null;  // vigilante de SponsorBlock de la pista actual
     this._killStream    = null;
     this._getError      = null; // detalles del fallo del stream actual ('' si va bien)
     this._failureLogged = false; // la línea "[Music] No se pudo reproducir" ya salió
@@ -314,7 +327,10 @@ class MusicQueue extends EventEmitter {
       voiceChannelId: this.voiceChannelId,
       current:        pick(this.current),
       paused:         this.isPaused(),
+      sleepAt:        this.sleepAt,
+      stay247:        this.stay247,
       looping:        this.looping,
+      loopQueue:      this.loopQueue,
       volume:         this.volume,
       filter:         this.filter,
       autoplay:       this.autoplay,
@@ -467,6 +483,7 @@ class MusicQueue extends EventEmitter {
       tracks:         this.tracks.map(strip),
       volume:         this.volume,
       looping:        this.looping,
+      loopQueue:      this.loopQueue,
       filter:         this.filter,
       savedAt:        new Date().toISOString(),
     };
@@ -476,6 +493,7 @@ class MusicQueue extends EventEmitter {
   async restore(state) {
     this.volume  = state.volume ?? this.volume;
     this.looping = !!state.looping;
+    this.loopQueue = !!state.loopQueue;
     this.filter  = getFilter(state.filter) ? state.filter : null;
     const list = [state.current, ...(state.tracks ?? [])].filter(Boolean);
     if (!list.length) return false;
@@ -486,6 +504,7 @@ class MusicQueue extends EventEmitter {
 
   _armIdleTimer() {
     this._clearIdleTimer();
+    if (this.stay247) return; // modo 24/7: se queda en el canal
     this._idleTimer = setTimeout(() => {
       if (this.player.state.status === AudioPlayerStatus.Idle) {
         this._send('Mou~... nobody is listening... I\'ll see you later~! 🌸👋');
@@ -502,8 +521,15 @@ class MusicQueue extends EventEmitter {
     this._clearIdleTimer();
     this._stopCurrentStream(); // nunca dejar procesos yt-dlp/ffmpeg huérfanos
 
+    this._clearSponsorTimer();
     // Con loop se repite la pista actual, salvo que se haya pedido saltarla.
-    if (this.looping && this.current && !this._skipRequested) this.tracks.unshift(this.current);
+    if (this.looping && this.current && !this._skipRequested && !this._backRequested) {
+      this.tracks.unshift(this.current);
+    } else if (this.current && !this._backRequested) {
+      this.played = [...this.played, this.current].slice(-20);
+      if (this.loopQueue) this.tracks.push(this.current);
+    }
+    this._backRequested = false;
     this._skipRequested = false;
     this._errorReported = false;
     this._failureLogged = false;
@@ -531,6 +557,7 @@ class MusicQueue extends EventEmitter {
       this.player.play(this._resource);
       this._reportTrack();
       this.emit('trackStart', this.current);
+      this._watchSponsorSegments(this.current);
     } catch (err) {
       console.error('[Stream Error]', err.message);
       this._send(friendlyError(err.message));
@@ -538,6 +565,68 @@ class MusicQueue extends EventEmitter {
       if (this._failStreak >= MAX_FAIL_STREAK) { this.stop(); return; }
       this._playNext();
     }
+  }
+
+  /** ⏮ Vuelve a la pista anterior. La actual pasa a ser la siguiente. */
+  back() {
+    const prev = this.played.pop();
+    if (!prev) return null;
+    if (this.current) this.tracks.unshift(this.current);
+    this.tracks.unshift(prev);
+    this._backRequested = true;
+    this._skipRequested = true; // que no cuente como fallo
+    this._stopCurrentStream();
+    if (this.player.state.status === AudioPlayerStatus.Idle) this._playNext();
+    else this.player.stop(true);
+    return prev;
+  }
+
+  /** Para la música dentro de `ms` (null = quitar el temporizador). */
+  setSleep(ms) {
+    if (this._sleepTimer) { clearTimeout(this._sleepTimer); this._sleepTimer = null; }
+    this.sleepAt = null;
+    if (!ms) return null;
+    this.sleepAt = Date.now() + ms;
+    this._sleepTimer = setTimeout(() => {
+      this._sleepTimer = null;
+      this.sleepAt = null;
+      if (this._destroyed) return;
+      this._send('😴 Oyasumi~! Time\'s up, I\'m stopping the music. Sweet dreams 🌙');
+      this.emit('sleep');
+      this.stop();
+    }, ms);
+    this._sleepTimer.unref?.();
+    return this.sleepAt;
+  }
+
+  /** SponsorBlock: salta las partes sin música (intros, diálogos) del vídeo. */
+  async _watchSponsorSegments(track) {
+    if (!config.audio.sponsorBlock || !this.sponsorBlock) return;
+    const segments = await sponsorBlock.segments(track.url).catch(() => []);
+    if (!segments.length || this.current !== track || this._destroyed) return;
+    const pending = segments.map(s => [...s]);
+    this._clearSponsorTimer();
+    this._sbTimer = setInterval(() => {
+      if (this.current !== track || this._destroyed) return this._clearSponsorTimer();
+      if (!this.isPlaying() || this._pending) return;
+      const pos = this.positionSec;
+      const seg = pending.find(([a, b]) => pos >= a - 0.5 && pos < b - 1.5);
+      if (!seg) return;
+      pending.splice(pending.indexOf(seg), 1);
+      const [, end] = seg;
+      if (track.durationSec && end >= track.durationSec - 2) { // la parte final: a la siguiente
+        console.log(`[SponsorBlock] Final sin música, siguiente: ${track.title}`);
+        this.skip();
+        return;
+      }
+      console.log(`[SponsorBlock] Salto ${Math.round(pos)}s → ${Math.round(end)}s: ${track.title}`);
+      this.restartAt(end);
+    }, 1000);
+    this._sbTimer.unref?.();
+  }
+
+  _clearSponsorTimer() {
+    if (this._sbTimer) { clearInterval(this._sbTimer); this._sbTimer = null; }
   }
 
   /** Una sola línea en el log cuando una pista no se puede reproducir. */
@@ -551,8 +640,11 @@ class MusicQueue extends EventEmitter {
   _prefetchNext() {
     if (this._destroyed || !config.audio.directUrl) return;
     if (!this.isPlaying() && !this.isPaused()) return; // la actual aún está arrancando
-    const next = this.tracks[0] ?? (this.looping ? this.current : null);
-    if (next?.url) streamUrls.prefetch(next.url);
+    const next = this.tracks[0] ?? (this.looping || this.loopQueue ? this.current : null);
+    if (next?.url) {
+      streamUrls.prefetch(next.url);
+      if (config.audio.sponsorBlock && this.sponsorBlock) sponsorBlock.segments(next.url).catch(() => {});
+    }
   }
 
   /** Segundos reproducidos de la pista actual. */
@@ -697,7 +789,10 @@ class MusicQueue extends EventEmitter {
 
   stop() {
     this._clearIdleTimer();
+    this.setSleep(null);
+    this._clearSponsorTimer();
     this.looping = false;
+    this.loopQueue = false;
     this.tracks  = [];
     this.current = null;
     this._stopCurrentStream();
@@ -708,6 +803,8 @@ class MusicQueue extends EventEmitter {
 
   destroy() {
     this._clearIdleTimer();
+    this.setSleep(null);
+    this._clearSponsorTimer();
     this._stopCurrentStream();
     try {
       if (this.connection && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
