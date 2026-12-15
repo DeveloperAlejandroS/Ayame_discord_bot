@@ -5,7 +5,6 @@ const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 
 const YT_URL_REGEX   = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/.+/;
 const PLAYLIST_REGEX = /[?&]list=([a-zA-Z0-9_-]+)/;
-const VIDEO_ID       = /^[A-Za-z0-9_-]{11}$/;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -24,8 +23,7 @@ function thumbFor(id, thumb) {
 /** Convierte una línea "id\ttitle\tduration\tthumbnail" de yt-dlp --print en un track. */
 function lineToTrack(line) {
   const [id, title, dur, thumb] = line.split('\t');
-  // Las búsquedas también devuelven canales (UC…) y playlists: solo vídeos.
-  if (!VIDEO_ID.test(id ?? '')) return null;
+  if (!id || id === 'NA') return null;
   return {
     title:     title && title !== 'NA' ? title : 'Unknown',
     url:       `https://www.youtube.com/watch?v=${id}`,
@@ -36,6 +34,13 @@ function lineToTrack(line) {
 }
 
 const PRINT_FMT = '%(id)s\t%(title)s\t%(duration)s\t%(thumbnail)s';
+
+// Las búsquedas de YouTube a veces devuelven un canal (id "UC…" de 24
+// caracteres) o una playlist antes que los vídeos: eso no se puede reproducir.
+const VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+function isVideoTrack(track) {
+  return !!track && VIDEO_ID.test(videoId(track.url) ?? '');
+}
 
 /**
  * Ejecuta yt-dlp y devuelve las líneas de stdout.
@@ -74,13 +79,14 @@ function shuffle(arr) {
 
 async function resolveTrack(query) {
   const isUrl  = YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query);
-  const target = isUrl ? query : `ytsearch5:${query}`; // varios: el primero puede ser un canal
+  // Se piden varios resultados para saltar canales y playlists.
+  const target = isUrl ? query : `ytsearch5:${query}`;
   const lines  = await runYtdlp([
     '--no-playlist', '--flat-playlist', '--no-warnings',
     '--print', PRINT_FMT,
     '--', target,
   ]);
-  const track = lines.map(lineToTrack).find(Boolean);
+  const track = lines.map(lineToTrack).find(t => isUrl ? t : isVideoTrack(t));
   if (!track) throw new Error('No results found for that query.');
   console.log(isUrl ? '[Resolver] Direct URL:' : '[Resolver] Found:', track.title);
   return track;
@@ -96,9 +102,9 @@ async function searchTracks(query, limit = 5, timeoutMs = 2500) {
   const lines = await runYtdlp([
     '--flat-playlist', '--no-warnings',
     '--print', PRINT_FMT,
-    '--', `ytsearch${limit}:${query}`,
+    '--', `ytsearch${limit + 2}:${query}`,
   ], timeoutMs);
-  return lines.map(lineToTrack).filter(Boolean);
+  return lines.map(lineToTrack).filter(isVideoTrack).slice(0, limit);
 }
 
 // ── Autoplay ─────────────────────────────────────────────────────────────────
@@ -128,7 +134,7 @@ async function resolveRelated(seed, history = []) {
   ], 30_000);
   const seen = new Set(history.map(videoId).filter(Boolean));
   seen.add(id);
-  return lines.map(lineToTrack).filter(Boolean).find(t => !seen.has(videoId(t.url))) ?? null;
+  return lines.map(lineToTrack).filter(isVideoTrack).find(t => !seen.has(videoId(t.url))) ?? null;
 }
 
 // ── Playlist ──────────────────────────────────────────────────────────────────
@@ -234,6 +240,7 @@ module.exports = {
   searchTracks,
   resolveRelated,
   videoId,
+  isVideoTrack,
   YT_URL_REGEX,
   resolvePlaylistLazy,
   isPlaylistUrl,

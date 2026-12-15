@@ -15,18 +15,28 @@ test('formatDuration', () => {
 });
 
 test('lineToTrack', () => {
-  const t = r.lineToTrack('abc123DEF_-\tCanción 日本\t200\tNA');
+  const t = r.lineToTrack('abc123\tCanción 日本\t200\tNA');
   assert.deepEqual(t, {
     title: 'Canción 日本',
-    url: 'https://www.youtube.com/watch?v=abc123DEF_-',
+    url: 'https://www.youtube.com/watch?v=abc123',
     duration: '3:20',
     durationSec: 200,
-    thumbnail: 'https://i.ytimg.com/vi/abc123DEF_-/hqdefault.jpg',
+    thumbnail: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg',
   });
   assert.equal(r.lineToTrack('NA\tx\t1\tNA'), null);
-  assert.equal(r.lineToTrack('UC7fk0CB07ly8oSl0aqKkqFg\tUn canal\tNA\tNA'), null); // canal, no vídeo
-  assert.equal(r.lineToTrack('abcdefghijk\tNA\tNA\thttps://img/x.jpg').title, 'Unknown');
-  assert.equal(r.lineToTrack('abcdefghijk\tt\t1\thttps://img/x.jpg').thumbnail, 'https://img/x.jpg');
+  assert.equal(r.lineToTrack('id\tNA\tNA\thttps://img/x.jpg').title, 'Unknown');
+  assert.equal(r.lineToTrack('id\tt\t1\thttps://img/x.jpg').thumbnail, 'https://img/x.jpg');
+});
+
+test('isVideoTrack descarta canales y playlists de la búsqueda', () => {
+  // Caso real: buscar "nakiri ayame" devolvió primero el canal
+  const canal = r.lineToTrack('UC7fk0CB07ly8oSl0aqKkqFg\tNakiri Ayame Ch. 百鬼あやめ\tNA\tNA');
+  const lista = r.lineToTrack('PLabcdefghijklmnopqrstuvwxyz012345\tMix\tNA\tNA');
+  const video = r.lineToTrack('z1W4c7ym49Y\tグッバイ宣言\t172\tNA');
+  assert.equal(r.isVideoTrack(canal), false);
+  assert.equal(r.isVideoTrack(lista), false);
+  assert.equal(r.isVideoTrack(video), true);
+  assert.equal(r.isVideoTrack(null), false);
 });
 
 test('detecta playlists y radios', () => {
