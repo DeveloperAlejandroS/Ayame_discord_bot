@@ -70,6 +70,10 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       artDir:  resolve(env.CARD_ART_DIR, 'art'),
       // cada cuántos segundos se redibuja la barra de progreso de "Now playing"
       refreshSec: int(env.CARDS_REFRESH_SEC, 20, { min: 10, max: 300 }),
+      // el reproductor vuelve a bajar al final del canal cuando quedan mensajes debajo
+      stickyPlayer: bool(env.STICKY_PLAYER, true),
+      // el aviso "Added to queue" se borra solo tras estos segundos (0 = nunca)
+      addedTtlSec: int(env.ADDED_TTL_SEC, 15, { min: 0, max: 3600 }),
     }),
 
     tts: Object.freeze({

@@ -76,3 +76,8 @@ test('cardMessages: mensaje de lista lleva imagen y sin embeds', async () => {
 test('cardMessages: lista vacía → null (se usan los embeds)', async () => {
   assert.strictEqual(await cm.listMessage({ heading: 'H', items: [] }), null);
 });
+
+test('cards: tarjeta "Added to queue" da un PNG', async () => {
+  const png = await cards.addedCard({ title: 'The Living Tombstone - Discord (Lyrics Video)', position: 2, duration: '3:15', requester: 'tester' });
+  assert.ok(isPng(png));
+});

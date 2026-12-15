@@ -136,4 +136,19 @@ async function nowPlayingFile(queue, paused, loop) {
   }
 }
 
-module.exports = { enabled, listMessage, nowPlayingFile, dealItem, cheapFreeItem, epicItem, linkRows, dealImage };
+/** Imagen de "Added to queue", o null (sin tarjetas o si falla). */
+async function addedFile(track, position) {
+  if (!enabled() || !track) return null;
+  try {
+    const png = await cards.addedCard({
+      title: track.title, thumbnail: track.thumbnail, position,
+      duration: track.duration, requester: track.requester,
+    });
+    return new AttachmentBuilder(png, { name: 'added.png' });
+  } catch (err) {
+    console.warn('[Cards] No se pudo dibujar "Added to queue":', err.message);
+    return null;
+  }
+}
+
+module.exports = { addedFile, enabled, listMessage, nowPlayingFile, dealItem, cheapFreeItem, epicItem, linkRows, dealImage };

@@ -354,6 +354,61 @@ async function nowPlayingCard(o) {
   return canvas.encode('png');
 }
 
+// ── Tarjeta "Added to queue" (pequeña) ───────────────────────────────────────
+
+/**
+ * @param {object} o
+ * @param {string} o.title
+ * @param {string} [o.thumbnail]
+ * @param {number} o.position   posición en la cola (1 = la siguiente)
+ * @param {string} [o.duration] p. ej. "3:15"
+ * @param {string} [o.requester]
+ * @returns {Promise<Buffer>}
+ */
+async function addedCard(o) {
+  if (!canvasLib) throw new Error('@napi-rs/canvas no está instalado');
+  const W = 1200, H = 220;
+  const canvas = canvasLib.createCanvas(W, H);
+  const ctx = canvas.getContext('2d');
+  const cover = await loadFirst(o.thumbnail);
+
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(0, 0, 10, H);
+
+  // portada
+  const cx = 48, cy = 30, cw = 284, ch = 160;
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(cx + 9, cy + 9, cw, ch);
+  if (cover) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(cx, cy, cw, ch); ctx.clip();
+    drawCover(ctx, cover, cx, cy, cw, ch);
+    ctx.restore();
+  } else {
+    coverPlaceholder(ctx, cx, cy, cw, ch, o.title);
+  }
+
+  // número grande de posición a la derecha
+  const pos = `#${o.position ?? '?'}`;
+  const posW = condensedWidth(ctx, pos, 150);
+  condensed(ctx, pos, W - 48, 168, 150, { color: C.wm, align: 'right' });
+
+  const tx = 372, tMax = W - 48 - posW - 30 - tx;
+  mono(ctx, '+ ADDED TO QUEUE', tx, 62, 18, C.acc, { weight: 700, spacing: 3 });
+  const lines = wrapCondensed(ctx, o.title, 46, tMax, 2);
+  let ty = 112;
+  for (const line of lines) { condensed(ctx, line, tx, ty, 46); ty += 44; }
+  const meta = [o.duration, o.requester ? `by ${o.requester}` : null, o.position === 1 ? 'up next' : `position ${o.position}`]
+    .filter(Boolean).join('  ·  ').toUpperCase();
+  setFont(ctx, 400, 18, F.mono);
+  ctx.fillStyle = C.muted;
+  ctx.fillText(ellipsize(ctx, meta, tMax), tx, H - 30);
+
+  return canvas.encode('png');
+}
+
 // ── Tarjeta de ofertas / juegos gratis ────────────────────────────────────────
 
 /**
@@ -458,6 +513,7 @@ async function listCard(o) {
 module.exports = {
   available: () => !!canvasLib,
   nowPlayingCard,
+  addedCard,
   listCard,
   clock,
   pickArt,

@@ -148,10 +148,6 @@ async function ensureQueue(message, voiceChannel) {
 // ── Player message helpers ────────────────────────────────────────────────────
 
 /**
- * Send (or update) the persistent Now Playing message with buttons.
- * Stores reference so it can be updated on skip/pause/etc.
- */
-/**
  * Contenido del mensaje del reproductor: la tarjeta dibujada si está activa
  * (y no falla) o el embed de siempre.
  */
@@ -180,9 +176,15 @@ function startPlayerRefresh(channel, queue, guildId) {
   const cur = playerTimers.get(guildId);
   if (cur?.queue === queue) return;
   stopPlayerRefresh(guildId);
-  const tick = () => {
-    if (!playerMessages.has(guildId) || !queue.current) return;
+  const tick = async () => {
+    const existing = playerMessages.get(guildId);
+    if (!existing || !queue.current) return;
     if (queue.isPaused()) return; // en pausa la imagen no cambia
+    // con charla debajo, se baja solo si ya hay varios mensajes tapándolo
+    if (config.cards.stickyPlayer && playerIsBuried(channel, existing.messageId)) {
+      const after = await channel.messages.fetch({ after: existing.messageId, limit: 3 }).catch(() => null);
+      if (after && after.size >= 3) return sendPlayerMessage(channel, queue, guildId);
+    }
     updatePlayerMessage(channel, queue, guildId, false);
   };
   const onStart = () => setTimeout(tick, 1500); // da tiempo a que empiece el audio
@@ -199,9 +201,19 @@ function stopPlayerRefresh(guildId) {
   playerTimers.delete(guildId);
 }
 
+const REPOST_MIN_MS = 5000; // no reenviar el reproductor más de 1 vez cada 5 s
+const lastRepost = new Map(); // guildId → ms
+
+/** ¿Hay mensajes en el canal por debajo del reproductor? */
+function playerIsBuried(channel, messageId) {
+  return !!channel.lastMessageId && channel.lastMessageId !== messageId;
+}
+
 /**
  * Send (or update) the persistent Now Playing message with buttons.
  * Stores reference so it can be updated on skip/pause/etc.
+ * Si quedó enterrado bajo otros mensajes, lo borra y lo vuelve a mandar abajo
+ * (como mucho una vez cada 5 s; si no, solo lo edita).
  */
 function sendPlayerMessage(channel, queue, guildId) {
   return inPlayerChain(guildId, async () => {
@@ -209,11 +221,18 @@ function sendPlayerMessage(channel, queue, guildId) {
     const payload = await playerPayload(queue, false);
     const existing = playerMessages.get(guildId);
     if (existing) {
+      const canRepost = config.cards.stickyPlayer &&
+        Date.now() - (lastRepost.get(guildId) ?? 0) >= REPOST_MIN_MS;
       try {
         const msg = await channel.messages.fetch(existing.messageId);
-        await msg.edit(payload);
-        startPlayerRefresh(channel, queue, guildId);
-        return;
+        if (canRepost && playerIsBuried(channel, existing.messageId)) {
+          await msg.delete().catch(() => {});
+          lastRepost.set(guildId, Date.now());
+        } else {
+          await msg.edit(payload);
+          startPlayerRefresh(channel, queue, guildId);
+          return;
+        }
       } catch { /* message deleted — send new one */ }
     }
     const { attachments, ...fresh } = payload;
@@ -221,6 +240,25 @@ function sendPlayerMessage(channel, queue, guildId) {
     playerMessages.set(guildId, { messageId: sent.id, channelId: channel.id });
     startPlayerRefresh(channel, queue, guildId);
   });
+}
+
+/**
+ * Aviso de canción añadida: tarjeta pequeña (o el embed), el reproductor baja
+ * debajo de ella y el aviso se borra solo pasados `cards.addedTtlSec` segundos.
+ */
+async function announceAdded(msg, track, queue, guildId) {
+  const position = queue.tracks.length;
+  const file = await cardMessages.addedFile(track, position);
+  await msg.edit(file
+    ? { content: null, embeds: [], files: [file], attachments: [] }
+    : { embeds: [addedEmbed(track, position)] }).catch(() => {});
+  if (!playerMessages.has(guildId)) return;
+  await sendPlayerMessage(msg.channel, queue, guildId);
+  const ttl = config.cards.addedTtlSec;
+  if (ttl > 0) {
+    const t = setTimeout(() => msg.delete().catch(() => {}), ttl * 1000);
+    t.unref?.();
+  }
 }
 
 function updatePlayerMessage(channel, queue, guildId, paused = false) {
@@ -402,7 +440,7 @@ async function play(message, args) {
         await msg.delete().catch(() => {});
         await sendPlayerMessage(message.channel, queue, message.guildId);
       } else {
-        await msg.edit({ embeds: [addedEmbed(track, queue.tracks.length)] });
+        await announceAdded(msg, track, queue, message.guildId);
       }
     } catch (err) {
       console.error('[play:radio]', err.message);
@@ -458,7 +496,7 @@ async function play(message, args) {
       await msg.delete().catch(() => {});
       await sendPlayerMessage(message.channel, queue, message.guildId);
     } else {
-      await msg.edit({ embeds: [addedEmbed(track, queue.tracks.length)] });
+      await announceAdded(msg, track, queue, message.guildId);
     }
   } catch (err) {
     console.error('[play]', err.message);
@@ -482,7 +520,7 @@ async function playSingle(message, voiceChannel, msg, getTrack) {
       await msg.delete().catch(() => {});
       await sendPlayerMessage(message.channel, queue, message.guildId);
     } else {
-      await msg.edit({ embeds: [addedEmbed(track, queue.tracks.length)] });
+      await announceAdded(msg, track, queue, message.guildId);
     }
   } catch (err) {
     console.error('[play]', err.message);
