@@ -5,7 +5,8 @@ const assert = require('node:assert');
 const cards = require('../src/cards');
 const cm = require('../src/cardMessages');
 
-const isPng = buf => Buffer.isBuffer(buf) && buf.length > 1000 && buf.subarray(1, 4).toString() === 'PNG';
+// Las tarjetas salen en JPEG (FF D8 FF).
+const isPng = buf => Buffer.isBuffer(buf) && buf.length > 1000 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
 
 test('cards: la librería de dibujo está disponible', () => {
   assert.strictEqual(cards.available(), true);

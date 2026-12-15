@@ -171,7 +171,7 @@ class Alerts {
           if (fresh.length) {
             const card = await cardMessages.listMessage({
               heading: 'Free on Epic', label: 'Free right now',
-              footer: 'Claim it before it ends~', items: fresh.map(g => cardMessages.epicItem(g)), name: 'freegames.png',
+              footer: 'Claim it before it ends~', items: fresh.map(g => cardMessages.epicItem(g)), name: 'freegames',
             });
             const { attachments, ...cardMsg } = card ?? {};
             await channel.send(card ? cardMsg : { embeds: [freeGamesEmbed(fresh)] });

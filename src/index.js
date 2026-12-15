@@ -30,7 +30,7 @@ const { Logger } = require('./logger');
 logger = new Logger(config.log).install();
 
 const fs   = require('fs');
-const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits, Options } = require('discord.js');
 const { setRandomStatus, NAME, mentionReply } = require('./personality');
 const {
   play, handleButton, handleHelpButton, handleSearchSelect, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
@@ -72,6 +72,18 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
   ],
+  // Con MessageContent, discord.js guarda en memoria todos los mensajes que ve
+  // (hasta 200 por canal) y no los suelta nunca: en sesiones largas la RAM solo
+  // sube. El bot no lee mensajes viejos de la caché (los busca por id), así que
+  // se guardan 50 por canal y se borran los de más de 30 minutos.
+  makeCache: Options.cacheWithLimits({
+    ...Options.DefaultMakeCacheSettings,
+    MessageManager: 50,
+  }),
+  sweepers: {
+    ...Options.DefaultSweeperSettings,
+    messages: { interval: 10 * 60, lifetime: 30 * 60 },
+  },
 });
 
 

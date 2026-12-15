@@ -86,7 +86,7 @@ function linkRows(items) {
  * Mensaje con la tarjeta de lista (ofertas o juegos gratis), o null si no hay
  * tarjetas o falla el dibujo.
  */
-async function listMessage({ heading, label, footer, items, name = 'deals.png' }) {
+async function listMessage({ heading, label, footer, items, name = 'deals' }) {
   if (!enabled() || !items?.length) return null;
   try {
     const shown = items.slice(0, 10);
@@ -94,7 +94,7 @@ async function listMessage({ heading, label, footer, items, name = 'deals.png' }
     return {
       content: null,
       embeds: [],
-      files: [new AttachmentBuilder(png, { name })],
+      files: [new AttachmentBuilder(png, { name: `${String(name).replace(/\.\w+$/, '')}.${cards.EXT}` })],
       attachments: [],
       components: linkRows(shown),
     };
@@ -129,7 +129,7 @@ async function nowPlayingFile(queue, paused, loop) {
       queueCount:  queue.tracks.length,
       artDir:      config.cards.artDir,
     });
-    return new AttachmentBuilder(png, { name: 'nowplaying.png' });
+    return new AttachmentBuilder(png, { name: `nowplaying.${cards.EXT}` });
   } catch (err) {
     console.warn('[Cards] No se pudo dibujar "Now playing":', err.message);
     return null;
@@ -144,7 +144,7 @@ async function addedFile(track, position) {
       title: track.title, thumbnail: track.thumbnail, position,
       duration: track.duration, requester: track.requester,
     });
-    return new AttachmentBuilder(png, { name: 'added.png' });
+    return new AttachmentBuilder(png, { name: `added.${cards.EXT}` });
   } catch (err) {
     console.warn('[Cards] No se pudo dibujar "Added to queue":', err.message);
     return null;

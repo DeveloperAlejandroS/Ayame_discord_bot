@@ -103,9 +103,54 @@ function shuffle(arr) {
 
 // ── Single track ──────────────────────────────────────────────────────────────
 
+// Quien guarda las URLs directas de audio (MusicQueue, si están activadas).
+// Con ella, una búsqueda de texto pide en la misma llamada a yt-dlp el primer
+// resultado y su URL de audio: una sola llamada en vez de buscar y luego pedir
+// la URL (yt-dlp tarda ~1,7 s solo en arrancar en Windows, más la búsqueda).
+let streamSink = null;
+function setStreamSink(fn) { streamSink = typeof fn === 'function' ? fn : null; }
+
+/**
+ * Busca y saca la URL de audio del primer resultado en una sola llamada.
+ * Devuelve null si no sirve (canal, directo que no ha empezado, error…):
+ * entonces se busca como siempre.
+ */
+async function searchWithStream(query) {
+  let lines;
+  try {
+    lines = await runYtdlp([
+      '--no-playlist', '--no-warnings', '-f', 'bestaudio',
+      '--print', PRINT_FMT,
+      '--print', 'urls', '--print', '%(http_headers)j', '--print', '%(available_at)s',
+      '--', `ytsearch1:${query}`,
+    ]);
+  } catch (err) {
+    console.debug('[Resolver] Búsqueda con audio falló, busco como siempre:', err.message);
+    return null;
+  }
+  const i = lines.findIndex(l => l.includes('\t'));
+  const track = i >= 0 ? lineToTrack(lines[i]) : null;
+  if (!isVideoTrack(track)) return null;
+  try {
+    // require aquí: streamUrl.js usa este módulo (dependencia circular al cargar)
+    const { parseResolveOutput } = require('./streamUrl');
+    streamSink(track.url, parseResolveOutput(lines.slice(i + 1)));
+  } catch {
+    // sin URL de audio: se pedirá luego, como siempre
+  }
+  return track;
+}
+
 async function resolveTrack(query) {
   if (isSoundCloudUrl(query)) return resolveDirect(query);
   const isUrl  = YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query);
+  if (!isUrl && streamSink) {
+    const found = await searchWithStream(query);
+    if (found) {
+      console.log('[Resolver] Found:', found.title);
+      return found;
+    }
+  }
   // Se piden varios resultados para saltar canales y playlists.
   const target = isUrl ? query : `ytsearch5:${query}`;
   const lines  = await runYtdlp([
@@ -370,6 +415,7 @@ function extractShuffleFlag(args) {
 
 module.exports = {
   resolveTrack,
+  setStreamSink,
   searchSoundCloud,
   searchTracks,
   resolveRelated,

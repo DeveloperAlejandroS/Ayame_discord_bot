@@ -176,7 +176,7 @@ async function handleFreeGames(message) {
     ].slice(0, 10);
     const card = await cardMessages.listMessage({
       heading: 'Free games', label: 'Claim them before they end',
-      footer: 'Epic Games · CheapShark', items, name: 'freegames.png',
+      footer: 'Epic Games · CheapShark', items, name: 'freegames',
     });
     if (card) return loading.edit(card);
 

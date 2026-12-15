@@ -16,7 +16,7 @@ const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 const { config } = require('./config');
 const bus = require('./bus');
 const { getFilter } = require('./filters');
-const { resolveRelated, searchSoundCloud, videoId } = require('./resolver');
+const { resolveRelated, searchSoundCloud, videoId, setStreamSink } = require('./resolver');
 const { youtubeHealth, isYoutubeBlock } = require('./youtubeHealth');
 
 const isYouTube = url => !!videoId(url);
@@ -102,6 +102,8 @@ const DIRECT_OPEN_TIMEOUT_MS = 15_000; // si ffmpeg no da audio en este tiempo, 
 
 // URLs directas compartidas por todos los servidores.
 const streamUrls = new StreamUrlCache();
+// Las búsquedas de texto traen ya la URL de audio del resultado: se guarda aquí.
+if (config.audio.directUrl) setStreamSink((pageUrl, entry) => streamUrls.set(pageUrl, entry));
 
 /** ffmpeg leyendo la URL directa del audio, sin yt-dlp de por medio. */
 function spawnDirect(input, opts, note) {
