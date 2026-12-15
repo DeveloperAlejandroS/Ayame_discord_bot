@@ -6,7 +6,9 @@ const MusicQueue                              = require('./MusicQueue');
 const {
   resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, cleanRadioUrl,
   extractShuffleFlag, shuffle: shuffleArray,
+  isSoundCloudSet, fetchSoundCloudSet, resolveListLazy,
 } = require('./resolver');
+const { isSpotifyUrl, getSpotify, SpotifyError } = require('./spotify');
 const { reply, COLORS }                       = require('./personality');
 const {
   nowPlayingEmbed, pausedEmbed, addedEmbed,
@@ -271,6 +273,36 @@ async function play(message, args) {
   lastTextChannels.set(message.guildId, message.channel.id);
   const { query, shouldShuffle } = extractShuffleFlag(args);
 
+  // ── Spotify: cada canción se busca en YouTube ───────────────────────────────
+  if (isSpotifyUrl(query)) {
+    const msg = await message.reply({ embeds: [infoEmbed('🔍 Searching~!', 'Reading the Spotify link... 🌸')] });
+    let link;
+    try {
+      link = await getSpotify().resolve(query);
+    } catch (err) {
+      console.error('[play:spotify]', err.message);
+      const text = err instanceof SpotifyError ? err.message : 'No pude leer ese enlace de Spotify~ 🥺';
+      msg.edit({ embeds: [errorEmbed('Spotify', text)] }).catch(() => {});
+      return;
+    }
+    if (link.type === 'track') return playSingle(message, voiceChannel, msg, () => resolveTrack(link.query));
+    return playLazyList(message, voiceChannel, msg, link.title, link.queries, shouldShuffle);
+  }
+
+  // ── Set de SoundCloud ───────────────────────────────────────────────────────
+  if (isSoundCloudSet(query)) {
+    const msg = await message.reply({ embeds: [infoEmbed('🌸 Loading Playlist~!', reply('playlist'))] });
+    let set;
+    try {
+      set = await fetchSoundCloudSet(query);
+    } catch (err) {
+      console.error('[play:soundcloud]', err.message);
+      msg.edit({ embeds: [errorEmbed('Playlist Error', 'I couldn\'t load that SoundCloud set~ 🥺 Make sure it\'s public!')] }).catch(() => {});
+      return;
+    }
+    return playLazyList(message, voiceChannel, msg, set.title, set.urls, shouldShuffle);
+  }
+
   // ── Radio/Mix ───────────────────────────────────────────────────────────────
   if (isRadioUrl(query)) {
     const cleanUrl = cleanRadioUrl(query);
@@ -345,6 +377,47 @@ async function play(message, args) {
     console.error('[play]', err.message);
     // No se borra la cola: si ya sonaba música debe seguir funcionando.
     msg.edit({ embeds: [errorEmbed('Not Found', 'I couldn\'t find that song~ 🥺 Try a different search!')] }).catch(() => {});
+  }
+}
+
+/** Encola una canción que da `getTrack` y actualiza el mensaje `msg`. */
+async function playSingle(message, voiceChannel, msg, getTrack) {
+  try {
+    const track = await getTrack();
+    track.requester = message.author.username;
+    track.requesterId = message.author.id;
+    const queue = await ensureQueue(message, voiceChannel);
+    await queue.enqueue(track);
+    if (queue.current?.url === track.url) {
+      await msg.delete().catch(() => {});
+      await sendPlayerMessage(message.channel, queue, message.guildId);
+    } else {
+      await msg.edit({ embeds: [addedEmbed(track, queue.tracks.length)] });
+    }
+  } catch (err) {
+    console.error('[play]', err.message);
+    msg.edit({ embeds: [errorEmbed('Not Found', 'I couldn\'t find that song~ 🥺 Try a different search!')] }).catch(() => {});
+  }
+}
+
+/**
+ * Lista de búsquedas o enlaces (Spotify, sets de SoundCloud): la primera suena
+ * enseguida y el resto se va buscando y encolando en segundo plano.
+ */
+async function playLazyList(message, voiceChannel, msg, title, items, shouldShuffle) {
+  try {
+    const queue = await ensureQueue(message, voiceChannel);
+    const tag = t => { t.requester = message.author.username; t.requesterId = message.author.id; return t; };
+    const { firstTrack, totalEstimate } = await resolveListLazy(items, shouldShuffle, batch => {
+      if (queue._destroyed || getQueue(message.guildId) !== queue) return false; // la cola ya no existe
+      queue.enqueueMany(batch.map(tag));
+    }, { title });
+    await queue.enqueue(tag(firstTrack));
+    await msg.edit({ embeds: [playlistEmbed(title, firstTrack, totalEstimate, shouldShuffle)] });
+    await sendPlayerMessage(message.channel, queue, message.guildId);
+  } catch (err) {
+    console.error('[play:list]', err.message);
+    msg.edit({ embeds: [errorEmbed('Playlist Error', 'I couldn\'t load that playlist~ 🥺 Make sure it\'s public!')] }).catch(() => {});
   }
 }
 
