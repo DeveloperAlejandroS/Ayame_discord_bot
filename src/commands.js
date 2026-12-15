@@ -1079,11 +1079,25 @@ async function restoreQueue(message) {
 
 /** Pone a sonar una cola guardada (lo usan !restore y el arranque del bot). */
 async function startRestoredQueue(message, voiceChannel, saved) {
+  // con canal de música, la cola recuperada siempre vive ahí
+  const musicCh = musicChannelOf(message.guild);
+  if (musicCh && musicCh.id !== message.channel.id) {
+    message = {
+      guildId: message.guildId, guild: message.guild, author: message.author, member: message.member,
+      channel: musicCh, reply: d => musicCh.send(d),
+    };
+  }
   lastTextChannels.set(message.guildId, message.channel.id);
   const queue = await ensureQueue(message, voiceChannel);
   await queue.restore(saved);
   const total = (saved.current ? 1 : 0) + (saved.tracks?.length ?? 0);
-  await message.reply({ embeds: [infoEmbed('💾 Queue Restored~!', `Back where we left off: ${total} song${total !== 1 ? 's' : ''}~ 🌸`, 'success')] });
+  // aviso corto que se borra solo; el reproductor ya enseña la cola
+  const note = await message.reply({ content: `💾 Back where we left off: ${total} song${total !== 1 ? 's' : ''}~ 🌸` }).catch(() => null);
+  const ttl = config.cards.addedTtlSec;
+  if (note && ttl > 0) {
+    const t = setTimeout(() => note.delete().catch(() => {}), ttl * 1000);
+    t.unref?.();
+  }
   if (queue.current) await sendPlayerMessage(message.channel, queue, message.guildId);
   return queue;
 }
@@ -1328,6 +1342,12 @@ async function inMusicChannel(message) {
 function musicOnly(run) {
   return async (message, args) => {
     if (!(await inMusicChannel(message))) return;
+    // una cola que empezó en otro canal (antes de poner el de música) se muda aquí
+    const q = getQueue(message.guildId);
+    const musicId = guildSettings.get(message.guildId).musicChannelId;
+    if (q && musicId && message.channel?.id === musicId && q.textChannel?.id !== musicId) {
+      q.textChannel = message.channel;
+    }
     return run(message, args);
   };
 }
