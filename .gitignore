@@ -10,3 +10,6 @@ yt-dlp.exe
 data/
 logs/
 .ayame-api.json
+
+# Arte de Ayame para las tarjetas (local, no se sube)
+art/

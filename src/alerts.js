@@ -9,6 +9,7 @@ const { EmbedBuilder, ChannelType, PermissionFlagsBits } = require('discord.js')
 const { JsonStore } = require('./store');
 const { linkText, safeThumb } = require('./ui');
 const games = require('./games');
+const cardMessages = require('./cardMessages');
 
 const REMEMBER_MS = 45 * 24 * 60 * 60 * 1000;
 const MAX_DEALS_PER_POST = 5;
@@ -168,7 +169,12 @@ class Alerts {
         if (cfg.alertFreeGames && epic) {
           const fresh = epic.now.filter(g => !seen.epic[`${g.id}|${g.endDate ?? ''}`]);
           if (fresh.length) {
-            await channel.send({ embeds: [freeGamesEmbed(fresh)] });
+            const card = await cardMessages.listMessage({
+              heading: 'Free on Epic', label: 'Free right now',
+              footer: 'Claim it before it ends~', items: fresh.map(g => cardMessages.epicItem(g)), name: 'freegames.png',
+            });
+            const { attachments, ...cardMsg } = card ?? {};
+            await channel.send(card ? cardMsg : { embeds: [freeGamesEmbed(fresh)] });
             for (const g of fresh) seen.epic[`${g.id}|${g.endDate ?? ''}`] = stamp;
             r.free = fresh.length;
           }
@@ -176,7 +182,12 @@ class Alerts {
         if (cfg.alertDeals && deals) {
           const picked = pickDeals(deals, cfg.dealsMinDiscount, seen.deals);
           if (picked.length) {
-            await channel.send({ embeds: [dealsEmbed(picked, cfg.dealsMinDiscount)] });
+            const card = await cardMessages.listMessage({
+              heading: 'Good deals', label: `−${cfg.dealsMinDiscount}% or more`,
+              footer: 'Via CheapShark · prices may vary by region', items: picked.map(cardMessages.dealItem),
+            });
+            const { attachments, ...cardMsg } = card ?? {};
+            await channel.send(card ? cardMsg : { embeds: [dealsEmbed(picked, cfg.dealsMinDiscount)] });
             for (const d of picked) seen.deals[String(d.gameID ?? d.title)] = stamp;
             r.deals = picked.length;
           }

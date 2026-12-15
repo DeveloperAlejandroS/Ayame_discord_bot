@@ -23,6 +23,8 @@ const { findLyrics, splitLyrics }             = require('./lyrics');
 const { getAlerts }                           = require('./alerts');
 const { isAdmin, isDJ, canControl, listenersOf, votesNeeded } = require('./permissions');
 const { parseSeek, formatClock, parseDuration } = require('./timeutil');
+const { config }                              = require('./config');
+const cardMessages                            = require('./cardMessages');
 
 /** @type {Map<string, MusicQueue>} guildId → MusicQueue */
 const queues = new Map();
@@ -149,42 +151,100 @@ async function ensureQueue(message, voiceChannel) {
  * Send (or update) the persistent Now Playing message with buttons.
  * Stores reference so it can be updated on skip/pause/etc.
  */
-async function sendPlayerMessage(channel, queue, guildId) {
-  const embed    = nowPlayingEmbed(queue.current, queue);
-  const payload  = { embeds: [embed], components: playerButtons(false, loopModeOf(queue)) };
+/**
+ * Contenido del mensaje del reproductor: la tarjeta dibujada si está activa
+ * (y no falla) o el embed de siempre.
+ */
+async function playerPayload(queue, paused) {
+  const loop = loopModeOf(queue);
+  const components = playerButtons(paused, loop);
+  const file = await cardMessages.nowPlayingFile(queue, paused, loop);
+  if (file) return { content: null, embeds: [], files: [file], attachments: [], components };
+  const embed = paused ? pausedEmbed(queue.current, queue) : nowPlayingEmbed(queue.current, queue);
+  return { embeds: [embed], files: [], attachments: [], components };
+}
 
-  const existing = playerMessages.get(guildId);
-  if (existing) {
+// Las ediciones del mismo mensaje van en fila: dos a la vez se pisarían.
+const playerChains = new Map(); // guildId → Promise
+function inPlayerChain(guildId, fn) {
+  const next = (playerChains.get(guildId) ?? Promise.resolve()).then(fn, fn).catch(() => {});
+  playerChains.set(guildId, next);
+  return next;
+}
+
+// Con tarjetas, la barra de progreso se redibuja cada `cards.refreshSec`
+// segundos y al empezar cada canción.
+const playerTimers = new Map(); // guildId → { timer, queue, onStart }
+function startPlayerRefresh(channel, queue, guildId) {
+  if (!cardMessages.enabled()) return;
+  const cur = playerTimers.get(guildId);
+  if (cur?.queue === queue) return;
+  stopPlayerRefresh(guildId);
+  const tick = () => {
+    if (!playerMessages.has(guildId) || !queue.current) return;
+    if (queue.isPaused()) return; // en pausa la imagen no cambia
+    updatePlayerMessage(channel, queue, guildId, false);
+  };
+  const onStart = () => setTimeout(tick, 1500); // da tiempo a que empiece el audio
+  queue.on('trackStart', onStart);
+  const timer = setInterval(tick, config.cards.refreshSec * 1000);
+  timer.unref?.();
+  playerTimers.set(guildId, { timer, queue, onStart });
+}
+function stopPlayerRefresh(guildId) {
+  const cur = playerTimers.get(guildId);
+  if (!cur) return;
+  clearInterval(cur.timer);
+  cur.queue.off('trackStart', cur.onStart);
+  playerTimers.delete(guildId);
+}
+
+/**
+ * Send (or update) the persistent Now Playing message with buttons.
+ * Stores reference so it can be updated on skip/pause/etc.
+ */
+function sendPlayerMessage(channel, queue, guildId) {
+  return inPlayerChain(guildId, async () => {
+    if (!queue.current) return;
+    const payload = await playerPayload(queue, false);
+    const existing = playerMessages.get(guildId);
+    if (existing) {
+      try {
+        const msg = await channel.messages.fetch(existing.messageId);
+        await msg.edit(payload);
+        startPlayerRefresh(channel, queue, guildId);
+        return;
+      } catch { /* message deleted — send new one */ }
+    }
+    const { attachments, ...fresh } = payload;
+    const sent = await channel.send(fresh);
+    playerMessages.set(guildId, { messageId: sent.id, channelId: channel.id });
+    startPlayerRefresh(channel, queue, guildId);
+  });
+}
+
+function updatePlayerMessage(channel, queue, guildId, paused = false) {
+  return inPlayerChain(guildId, async () => {
+    const existing = playerMessages.get(guildId);
+    if (!existing || !queue.current) return;
     try {
-      const ch  = channel;
-      const msg = await ch.messages.fetch(existing.messageId);
-      await msg.edit(payload);
-      return;
-    } catch { /* message deleted — send new one */ }
-  }
-
-  const sent = await channel.send(payload);
-  playerMessages.set(guildId, { messageId: sent.id, channelId: channel.id });
+      const msg = await channel.messages.fetch(existing.messageId);
+      await msg.edit(await playerPayload(queue, paused));
+    } catch { /* ignore */ }
+  });
 }
 
-async function updatePlayerMessage(channel, queue, guildId, paused = false) {
-  const existing = playerMessages.get(guildId);
-  if (!existing || !queue.current) return;
-  try {
-    const msg = await channel.messages.fetch(existing.messageId);
-    const embed   = paused ? pausedEmbed(queue.current, queue) : nowPlayingEmbed(queue.current, queue);
-    await msg.edit({ embeds: [embed], components: playerButtons(paused, loopModeOf(queue)) });
-  } catch { /* ignore */ }
-}
-
-async function clearPlayerMessage(channel, guildId) {
-  const existing = playerMessages.get(guildId);
-  if (!existing) return;
-  try {
-    const msg = await channel.messages.fetch(existing.messageId);
-    await msg.edit({ components: [] }); // remove buttons, keep embed
-  } catch {}
-  playerMessages.delete(guildId);
+function clearPlayerMessage(channel, guildId) {
+  stopPlayerRefresh(guildId);
+  return inPlayerChain(guildId, async () => {
+    const existing = playerMessages.get(guildId);
+    if (!existing) return;
+    try {
+      const msg = await channel.messages.fetch(existing.messageId);
+      await msg.edit({ components: [] }); // remove buttons, keep the card/embed
+    } catch {}
+    playerMessages.delete(guildId);
+  });
 }
 
 // ── Button interaction handler ────────────────────────────────────────────────
@@ -764,10 +824,11 @@ function shuffle(message) {
 
 // ── !np ───────────────────────────────────────────────────────────────────────
 
-function nowPlaying(message) {
+async function nowPlaying(message) {
   const q = getQueue(message.guildId);
   if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Nothing is playing right now~! 🥺')] });
-  return message.reply({ embeds: [nowPlayingEmbed(q.current, q)], components: playerButtons(q.isPaused(), loopModeOf(q)) });
+  const { attachments, ...payload } = await playerPayload(q, q.isPaused());
+  return message.reply(payload);
 }
 
 // ── !volume ───────────────────────────────────────────────────────────────────

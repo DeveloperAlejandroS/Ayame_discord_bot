@@ -63,6 +63,15 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       sponsorBlock: bool(env.SPONSORBLOCK, true),
     }),
 
+    cards: Object.freeze({
+      // mensajes de Discord como tarjetas dibujadas (estilo launcher); false = embeds de siempre
+      enabled: bool(env.CARDS, true),
+      // carpeta con el arte de Ayame para las tarjetas (nowplaying.png, deals.png, ...)
+      artDir:  resolve(env.CARD_ART_DIR, 'art'),
+      // cada cuántos segundos se redibuja la barra de progreso de "Now playing"
+      refreshSec: int(env.CARDS_REFRESH_SEC, 20, { min: 10, max: 300 }),
+    }),
+
     tts: Object.freeze({
       engine: ['google', 'windows'].includes(env.TTS_ENGINE) ? env.TTS_ENGINE : 'google',
       lang:   /^[a-z]{2}(-[A-Za-z]{2})?$/.test(env.TTS_LANG ?? '') ? env.TTS_LANG : 'es',

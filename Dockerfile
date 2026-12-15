@@ -13,7 +13,7 @@ FROM node:22-slim
 # `yt-dlp -U` pueda actualizarlo solo; deno es el motor de JavaScript que
 # yt-dlp usa para YouTube.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates curl \
+ && apt-get install -y --no-install-recommends ffmpeg python3 ca-certificates curl fonts-dejavu-core \
  && curl -fsSL -o /usr/local/bin/yt-dlp https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp \
  && chmod 755 /usr/local/bin/yt-dlp \
  && chown node:node /usr/local/bin/yt-dlp \

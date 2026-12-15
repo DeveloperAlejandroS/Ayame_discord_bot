@@ -3,6 +3,7 @@
 const { EmbedBuilder } = require('discord.js');
 const { safeThumb, linkText } = require('./ui');
 const { version: VERSION } = require('../package.json');
+const cardMessages = require('./cardMessages');
 
 const FETCH_TIMEOUT_MS = 10_000;
 const fetchJson = async (url, label) => {
@@ -167,6 +168,18 @@ async function handleFreeGames(message) {
       );
     }
 
+    // Tarjeta dibujada con todo junto (si están activas)
+    const items = [
+      ...epic.now.map(g => cardMessages.epicItem(g)),
+      ...cheapSharkFree.slice(0, 8).map(d => cardMessages.cheapFreeItem(d)),
+      ...epic.next.map(g => cardMessages.epicItem(g, true)),
+    ].slice(0, 10);
+    const card = await cardMessages.listMessage({
+      heading: 'Free games', label: 'Claim them before they end',
+      footer: 'Epic Games · CheapShark', items, name: 'freegames.png',
+    });
+    if (card) return loading.edit(card);
+
     if (embeds.length === 0) {
       return loading.edit({
         embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('No free games found right now~ 😢 Check back later!')],
@@ -203,6 +216,12 @@ async function handleDeals(message) {
     const top = deals
       .sort((a, b) => parseFloat(b.savings) - parseFloat(a.savings))
       .slice(0, 10);
+
+    const card = await cardMessages.listMessage({
+      heading: 'Top deals', label: 'Sorted by discount',
+      footer: 'Via CheapShark · prices may vary by region', items: top.map(cardMessages.dealItem),
+    });
+    if (card) return loading.edit(card);
 
     const lines = top.map((d, i) => {
       const store    = STORE_NAMES[d.storeID] ?? `Store #${d.storeID}`;
