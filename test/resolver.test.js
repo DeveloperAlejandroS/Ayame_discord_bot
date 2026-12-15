@@ -28,6 +28,17 @@ test('lineToTrack', () => {
   assert.equal(r.lineToTrack('id\tt\t1\thttps://img/x.jpg').thumbnail, 'https://img/x.jpg');
 });
 
+test('isVideoTrack descarta canales y playlists de la búsqueda', () => {
+  // Caso real: buscar "nakiri ayame" devolvió primero el canal
+  const canal = r.lineToTrack('UC7fk0CB07ly8oSl0aqKkqFg\tNakiri Ayame Ch. 百鬼あやめ\tNA\tNA');
+  const lista = r.lineToTrack('PLabcdefghijklmnopqrstuvwxyz012345\tMix\tNA\tNA');
+  const video = r.lineToTrack('z1W4c7ym49Y\tグッバイ宣言\t172\tNA');
+  assert.equal(r.isVideoTrack(canal), false);
+  assert.equal(r.isVideoTrack(lista), false);
+  assert.equal(r.isVideoTrack(video), true);
+  assert.equal(r.isVideoTrack(null), false);
+});
+
 test('detecta playlists y radios', () => {
   const pl = 'https://www.youtube.com/playlist?list=PLabc';
   const mix = 'https://www.youtube.com/watch?v=x&list=RDx&start_radio=1';
