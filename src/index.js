@@ -43,7 +43,9 @@ const bus                  = require('./bus');
 const { FILTERS, getFilter } = require('./filters');
 const { Alerts, setAlerts, getAlerts } = require('./alerts');
 const { Social, setSocial, getSocial } = require('./social');
+const { Stats, setStats } = require('./stats');
 const { handleEventButton, socialHandlers } = require('./socialCommands');
+const { handleTtsChannelMessage } = require('./funCommands');
 const { YTDLP }            = require('./ytdlp');
 const { getVersion, startAutoUpdate, updateYtdlp, isUpdating } = require('./ytdlpUpdater');
 const { getFfmpegVersion } = require('./ffmpeg');
@@ -122,9 +124,16 @@ setInterval(() => {
 // ── Historial (GET /history) ──────────────────────────────────────────────────
 // Cada canción se apunta al empezar a sonar (el evento 'track' sale justo ahí).
 const history = new History({ dataDir: config.dataDir });
+const stats = new Stats({ dataDir: config.dataDir });
+setStats(stats);
 bus.on('track', ({ guildId }) => {
   const track = getQueue(guildId)?.current;
-  if (!track) return;
+  if (!track || track.trivia) return; // las del juego no cuentan
+  try {
+    stats.record(guildId, track);
+  } catch (err) {
+    console.error('[Stats]', err.message);
+  }
   try {
     history.add({ guildId, guildName: client.guilds.cache.get(guildId)?.name ?? null, track });
   } catch (err) {
@@ -170,7 +179,10 @@ client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
   if (!message.guild) return;
   const { prefix } = guildSettings.get(message.guildId);
-  if (!message.content.startsWith(prefix)) return;
+  if (!message.content.startsWith(prefix)) {
+    handleTtsChannelMessage(message).catch(err => console.error('[TTS]', err.message));
+    return;
+  }
 
   const [rawCmd, ...args] = message.content.slice(prefix.length).trim().split(/\s+/);
   if (!rawCmd) return;
@@ -510,6 +522,7 @@ function shutdown(signal) {
   try { guildSettings.flush(); } catch (err) { console.error('[Store]', err.message); }
   try { playlists.flush(); } catch (err) { console.error('[Playlists]', err.message); }
   try { history.flush(); } catch (err) { console.error('[History]', err.message); }
+  try { stats.flush(); } catch (err) { console.error('[Stats]', err.message); }
   try { getSocial()?.stop(); getSocial()?.flush(); } catch (err) { console.error('[Social]', err.message); }
   try { if (api) fs.rmSync(config.api.infoFile, { force: true }); } catch {}
   Promise.allSettled([api?.close(), client.destroy()])

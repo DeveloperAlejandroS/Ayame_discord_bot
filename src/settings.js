@@ -21,6 +21,7 @@ const DEFAULTS = Object.freeze({
   alertDeals:      false,  // ofertas de CheapShark
   dealsMinDiscount: 75,    // % mínimo de descuento para avisar
   birthdayChannelId: null, // canal de felicitaciones (null = el de avisos)
+  ttsChannelId: null,      // canal cuyo texto se lee en voz (null = solo !tts)
 });
 
 const guildSettings = new GuildSettings(config.dataDir, DEFAULTS);

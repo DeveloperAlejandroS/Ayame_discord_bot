@@ -59,6 +59,11 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       sponsorBlock: bool(env.SPONSORBLOCK, true),
     }),
 
+    tts: Object.freeze({
+      engine: ['google', 'windows'].includes(env.TTS_ENGINE) ? env.TTS_ENGINE : 'google',
+      lang:   /^[a-z]{2}(-[A-Za-z]{2})?$/.test(env.TTS_LANG ?? '') ? env.TTS_LANG : 'es',
+    }),
+
     api: Object.freeze({
       enabled:  bool(env.API_ENABLED, true),
       host:     '127.0.0.1', // solo local: nunca se expone a la red

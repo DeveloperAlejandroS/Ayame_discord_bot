@@ -1215,6 +1215,7 @@ const HELP_PAGES = {
   music:  { label: 'Music',  emoji: '🎵' },
   queue:  { label: 'Queue',  emoji: '📋' },
   games:  { label: 'Games',  emoji: '🎮' },
+  fun:    { label: 'Friends', emoji: '🎉' },
   server: { label: 'Server', emoji: '⚙️' },
 };
 
@@ -1256,6 +1257,15 @@ function helpLines(page, p) {
       c('deals', 'top 10 game deals right now'),
       c('alerts', 'auto-post free Epic games and good deals in a channel (admins)'),
     ];
+    case 'fun': return [
+      c('trivia [rounds] [topic]', 'guess the song! (`trivia stop` to end)'),
+      c('wrapped [month | all]', 'your server\'s music Wrapped'),
+      c('meetup <21:00 | 2h | tomorrow 20:30> <game>', 'plan a session, everyone answers going / late / can\'t'),
+      c('remind <2h | 21:30> <text>', 'remind you later (`remind list`, `remind delete <n>`)'),
+      c('birthday set 25/12', 'Ayame congratulates you on your day (`birthday` to see them)'),
+      c('poll Question | option 1 | option 2', 'quick poll'),
+      c('tts <text>', 'read aloud in voice (`tts channel #c` reads a whole channel)'),
+    ];
     case 'server': return [
       c('prefix [new]', 'show or change my prefix (admins)'),
       c('dj [@role | off]', 'DJ role: only DJs control stop, volume, seek... (admins)'),
@@ -1269,6 +1279,7 @@ function helpLines(page, p) {
       '🎵 **Music** — play, skip, volume, seek...',
       '📋 **Queue** — see, move and clean up the queue',
       '🎮 **Games** — free games and deals',
+      '🎉 **Friends** — guess the song, Wrapped, meetups, reminders, birthdays, polls, TTS',
       '⚙️ **Server** — prefix, DJ role and vote skip',
     ];
   }
@@ -1284,25 +1295,26 @@ function helpEmbed(page, prefix) {
 }
 
 function helpButtons(active) {
-  return new ActionRowBuilder().addComponents(
-    Object.entries(HELP_PAGES).map(([id, { label, emoji }]) => new ButtonBuilder()
-      .setCustomId(`help_${id}`)
-      .setLabel(label)
-      .setEmoji(emoji)
-      .setStyle(id === active ? ButtonStyle.Primary : ButtonStyle.Secondary)),
-  );
+  const buttons = Object.entries(HELP_PAGES).map(([id, { label, emoji }]) => new ButtonBuilder()
+    .setCustomId(`help_${id}`)
+    .setLabel(label)
+    .setEmoji(emoji)
+    .setStyle(id === active ? ButtonStyle.Primary : ButtonStyle.Secondary));
+  const rows = [];
+  for (let i = 0; i < buttons.length; i += 5) rows.push(new ActionRowBuilder().addComponents(buttons.slice(i, i + 5)));
+  return rows; // Discord admite 5 botones por fila
 }
 
 function help(message) {
   const { prefix } = guildSettings.get(message.guildId);
-  return message.reply({ embeds: [helpEmbed('home', prefix)], components: [helpButtons('home')] });
+  return message.reply({ embeds: [helpEmbed('home', prefix)], components: helpButtons('home') });
 }
 
 /** Botones de la ayuda: cambian de página en el mismo mensaje. */
 async function handleHelpButton(interaction) {
   const page = interaction.customId.slice('help_'.length);
   const { prefix } = guildSettings.get(interaction.guildId);
-  return interaction.update({ embeds: [helpEmbed(page, prefix)], components: [helpButtons(page)] });
+  return interaction.update({ embeds: [helpEmbed(page, prefix)], components: helpButtons(page) });
 }
 
 module.exports = {
@@ -1310,5 +1322,5 @@ module.exports = {
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
   lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist, alerts,
   back, sleep, grab, search, stay247, sponsorblockCmd, handleSearchSelect,
-  handleButton, handleHelpButton, helpEmbed, getQueue, allQueues, getLastTextChannelId,
+  handleButton, handleHelpButton, helpEmbed, getQueue, ensureQueue, controlGuard, denyEmbed, allQueues, getLastTextChannelId,
 };

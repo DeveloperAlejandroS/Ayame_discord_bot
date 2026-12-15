@@ -9,6 +9,7 @@ const c = require('./commands');
 const { handleFreeGames, handleDeals } = require('./games');
 const { FILTERS } = require('./filters');
 const social = require('./socialCommands');
+const fun = require('./funCommands');
 
 const str  = (i, n) => i.options.getString(n) ?? undefined;
 const int  = (i, n) => i.options.getInteger(n) ?? undefined;
@@ -210,6 +211,40 @@ const COMMAND_DEFS = [
       .addStringOption(o => o.setName('options').setDescription('Options separated by | (2 to 10)').setRequired(true).setMaxLength(600))
       .addIntegerOption(o => o.setName('hours').setDescription('How long it stays open (default 24)').setMinValue(1).setMaxValue(768)),
     toArgs: i => [str(i, 'question'), '|', str(i, 'options'), ...(int(i, 'hours') ? [`${int(i, 'hours')}h`] : [])],
+  },
+  {
+    name: 'trivia', aliases: ['guess', 'adivina'], run: fun.trivia,
+    description: 'Guess the song: a clip plays, first to type the title wins',
+    options: b => b
+      .addIntegerOption(o => o.setName('rounds').setDescription('3 to 20 (default 5)').setMinValue(3).setMaxValue(20))
+      .addStringOption(o => o.setName('topic').setDescription('Genre, artist or decade (empty = your most played)').setMaxLength(100))
+      .addBooleanOption(o => o.setName('stop').setDescription('End the current game')),
+    toArgs: i => i.options.getBoolean('stop') ? ['stop']
+      : [...defined(int(i, 'rounds')), ...(str(i, 'topic') ?? '').split(/\s+/).filter(Boolean)],
+  },
+  {
+    name: 'wrapped', run: fun.wrapped,
+    description: 'Your server\'s music Wrapped: top songs, DJs and hours',
+    options: b => b.addStringOption(o => o.setName('period').setDescription('Default: this year').addChoices(
+      { name: 'This month', value: 'month' }, { name: 'This year', value: 'year' }, { name: 'All time', value: 'all' },
+    )),
+    toArgs: i => defined(str(i, 'period')),
+  },
+  {
+    name: 'tts', aliases: ['say', 'di'], run: fun.tts,
+    description: 'Ayame reads your text aloud in voice (for people without a mic)',
+    options: b => b
+      .addSubcommand(sc => sc.setName('say').setDescription('Read a text aloud')
+        .addStringOption(o => o.setName('text').setDescription('What to say').setRequired(true).setMaxLength(300)))
+      .addSubcommand(sc => sc.setName('channel').setDescription('Read everything written in a channel (admins)')
+        .addChannelOption(o => o.setName('channel').setDescription('Text channel (empty = turn off)').addChannelTypes(ChannelType.GuildText)))
+      .addSubcommand(sc => sc.setName('stop').setDescription('Stop reading')),
+    toArgs: i => {
+      const sub = i.options.getSubcommand();
+      if (sub === 'channel') return ['channel', i.options.getChannel('channel')?.id ?? 'off'];
+      if (sub === 'stop') return ['stop'];
+      return str(i, 'text').split(/\s+/);
+    },
   },
   { name: 'help', run: c.help, description: 'Everything Ayame can do' },
   { name: 'freegames', run: handleFreeGames, description: 'Free games on Epic and more' },

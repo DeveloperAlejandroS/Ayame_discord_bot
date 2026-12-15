@@ -88,7 +88,13 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 | `!move <de> <a>` (`!mv`) | Cambia una canción de posición |
 | `!clear` | Vacía la cola (la actual sigue sonando) |
 | `!shuffle` | Mezcla la cola |
-| `!loop` | Repite la canción actual |
+| `!loop [song \| queue \| off]` | Repite la canción o la cola entera (el botón 🔁 va cambiando entre los tres) |
+| `!back` (`!prev`) | Vuelve a la canción anterior (también el botón ⏮️) |
+| `!search <canción>` | Enseña 5 resultados en un menú para elegir (evita covers y directos) |
+| `!sleep <30m \| 1h \| 1h30m \| off>` | Para la música pasado ese tiempo |
+| `!grab` (`!save`) | Te manda por privado la canción que suena (también el botón 💾) |
+| `!247 [on \| off]` | Se queda en el canal de voz aunque no suene nada (DJ) |
+| `!sponsorblock [on \| off]` | Salta intros, diálogos y partes sin música de los videoclips ([SponsorBlock](https://sponsor.ajay.app)). Activado por defecto |
 | `!np` | Canción actual con botones |
 | `!filter [nombre \| off]` | Filtros de audio: `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft` |
 | `!autoplay [on \| off]` | Al acabar la cola, sigue con canciones parecidas (Mix de YouTube). Se guarda por servidor |
@@ -98,6 +104,22 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 | `!freegames` | Juegos gratis (Epic, Steam y más) |
 | `!deals` | Las 10 mejores ofertas (CheapShark) |
 | `!help` | Ayuda |
+
+**Para el grupo:**
+
+| Comando | Qué hace |
+|---|---|
+| `!trivia [rondas] [tema]` (`!adivina`) | Adivina la canción: suena un trozo y el primero que escribe el título gana 2 puntos (el artista, 1). Sin tema usa las canciones más escuchadas del servidor. `!trivia stop` para acabar |
+| `!wrapped [month \| all]` | Resumen musical del servidor: canciones top, quién pone más música, horas escuchadas y hora favorita (por defecto, este año) |
+| `!meetup <hora> <juego>` (`!quedada`) | Quedada para jugar: `!meetup 21:00 Valorant`, `!meetup 2h LoL`, `!meetup mañana 20:30 Minecraft`. Cada uno pulsa ✅ voy, ⏰ tarde o ❌ no voy; Ayame avisa 10 min antes y a la hora |
+| `!remind <cuándo> <texto>` (`!recuerdame`) | Recordatorio: `!remind 2h sacar la ropa`, `!remind 21:30 llamar a mamá`. `!remind list`, `!remind delete <n>` |
+| `!birthday set 25/12` (`!cumple`) | Guarda tu cumpleaños; Ayame felicita a las 9:00 en el canal de cumpleaños (`!birthday channel #canal`) o en el de avisos |
+| `!poll Pregunta \| opción 1 \| opción 2` (`!encuesta`) | Encuesta de Discord (2 a 10 opciones; añade `2h` al final para cerrarla antes de 24 h) |
+| `!tts <texto>` (`!say`) | Ayame lee el texto en el canal de voz (pausa la música mientras habla). `!tts channel #canal` lee todo lo que se escribe allí si estás en voz con ella |
+
+Las horas son las del PC donde corre el bot; Discord las enseña a cada uno en su zona horaria.
+Quedadas, recordatorios y cumpleaños se guardan en `data/social.json`, y las estadísticas del
+Wrapped en `data/stats.json` (cuentan desde la versión 2.8.0).
 
 **Ajustes del servidor** (requieren el permiso *Gestionar servidor*):
 
@@ -122,39 +144,6 @@ iba; si no hay nadie, queda para `!restore`. Un `!stop` a propósito borra la co
 El seek y los filtros vuelven a abrir la canción en el punto donde iba: la canción sigue sonando
 unos segundos hasta que el punto nuevo está listo. El volumen cambia al instante. En vídeos muy largos, un seek lejano tarda más porque hay que descargar
 hasta ese punto.
-
-## Tests
-
-```bash
-npm test
-```
-
-GitHub Actions los ejecuta en cada push y PR, en Linux y Windows.
-
-## Comandos
-
-| Comando | Qué hace |
-|---|---|
-| `!play <canción / URL / playlist>` | Reproduce o añade a la cola |
-| `!play <playlist> shuffle` | Carga una playlist mezclada |
-| `!skip` | Salta la canción actual |
-| `!stop` | Para, vacía la cola y sale del canal |
-| `!pause` / `!resume` | Pausa / reanuda |
-| `!queue` | Muestra la cola |
-| `!shuffle` | Mezcla la cola |
-| `!loop` | Repite la canción actual |
-| `!np` | Canción actual con botones |
-| `!filter [nombre \| off]` | Filtros de audio: `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft` |
-| `!autoplay [on \| off]` | Al acabar la cola, sigue con canciones parecidas (Mix de YouTube). Se guarda por servidor |
-| `!lyrics [canción]` | Letra de la canción actual o de otra ([LRCLIB](https://lrclib.net)) |
-| `!restore` | Recupera la cola de antes de un reinicio (hasta 24 h) |
-| `!playlist list \| show \| save \| add \| load \| remove \| delete` (`!pl`) | Playlists personales: son tuyas y sirven en cualquier servidor (máx. 25, de 500 canciones) |
-| `!freegames` | Juegos gratis (Epic, Steam y más) |
-| `!deals` | Las 10 mejores ofertas (CheapShark) |
-| `!help` | Ayuda |
-
-Para controlar la música hay que estar en el mismo canal de voz que el bot.
-Si nadie añade canciones en 3 minutos, el bot sale del canal.
 
 ## Estructura
 
