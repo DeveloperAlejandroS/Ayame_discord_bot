@@ -121,6 +121,12 @@ Las horas son las del PC donde corre el bot; Discord las enseña a cada uno en s
 Quedadas, recordatorios y cumpleaños se guardan en `data/social.json`, y las estadísticas del
 Wrapped en `data/stats.json` (cuentan desde la versión 2.8.0).
 
+**Cuando YouTube cambia algo:** yt-dlp va en el canal *nightly* (`YTDLP_CHANNEL`), que recibe los
+arreglos en horas. Si una canción falla por un bloqueo de YouTube, el bot actualiza yt-dlp en ese
+momento (como mucho cada 30 min) y la reintenta; antes guarda el yt-dlp anterior (`yt-dlp.prev.exe`)
+y, si la versión nueva no puede con un vídeo de prueba y la vieja sí, vuelve a la vieja. Si aun así no
+suena, busca la misma canción en SoundCloud (`SOUNDCLOUD_FALLBACK`). El launcher lo enseña en Salud.
+
 **Ajustes del servidor** (requieren el permiso *Gestionar servidor*):
 
 | Comando | Qué hace |

@@ -48,6 +48,10 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       path:            env.YTDLP_PATH || '',
       autoUpdate:      bool(env.YTDLP_AUTO_UPDATE, true),
       updateEveryHours: int(env.YTDLP_UPDATE_HOURS, 24, { min: 1, max: 24 * 30 }),
+      // nightly recibe los arreglos para YouTube en horas; stable, en días
+      channel:         ['stable', 'nightly', 'master'].includes(env.YTDLP_CHANNEL) ? env.YTDLP_CHANNEL : 'nightly',
+      // si YouTube falla, buscar la canción en SoundCloud
+      soundcloudFallback: bool(env.SOUNDCLOUD_FALLBACK, true),
     }),
 
     audio: Object.freeze({

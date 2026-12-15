@@ -16,7 +16,10 @@ const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 const { config } = require('./config');
 const bus = require('./bus');
 const { getFilter } = require('./filters');
-const { resolveRelated } = require('./resolver');
+const { resolveRelated, searchSoundCloud, videoId } = require('./resolver');
+const { youtubeHealth, isYoutubeBlock } = require('./youtubeHealth');
+
+const isYouTube = url => !!videoId(url);
 const sponsorBlock = require('./sponsorblock');
 const { reply } = require('./personality');
 const { StreamUrlCache, isPermanentError, failureReason, waitMsFor } = require('./streamUrl');
@@ -418,11 +421,14 @@ class MusicQueue extends EventEmitter {
     const played = (this._resource?.playbackDuration ?? 0) + this._offsetMs;
     const raw = this._getError?.() || '';
     if (this.current && (played < MIN_PLAY_MS || raw) && !this._skipRequested) {
-      this._failStreak++;
       this._logFailure(raw);
+      if (isYouTube(this.current.url) && isYoutubeBlock(raw)) youtubeHealth.blocked(failureReason(raw));
+      if (this._recover(this.current, raw)) return; // se reintenta o va por SoundCloud
+      this._failStreak++;
       if (!this._errorReported && raw) this._send(friendlyError(raw));
     } else {
       this._failStreak = 0;
+      if (this.current && !this._skipRequested && isYouTube(this.current.url)) youtubeHealth.ok();
     }
 
     if (this._failStreak >= MAX_FAIL_STREAK) {
@@ -442,6 +448,59 @@ class MusicQueue extends EventEmitter {
     // El temporizador de inactividad se arma DESPUÉS de intentar la siguiente
     // pista (antes _playNext lo cancelaba nada más crearlo y nunca saltaba).
     if (!this.current) this._armIdleTimer();
+  }
+
+  /**
+   * Una pista no sonó. Si fue un bloqueo de YouTube, se actualiza yt-dlp y se
+   * reintenta una vez; si aun así no va (o fue otro fallo), se busca la misma
+   * canción en SoundCloud. Devuelve true si se encargó (luego sigue la cola).
+   */
+  _recover(track, raw) {
+    if (!isYouTube(track.url) || track._scFallback) return false;
+    const tryRepair = !track._ytRetried && isYoutubeBlock(raw) && typeof MusicQueue.hooks.repair === 'function';
+    const tryCloud = config.ytdlp.soundcloudFallback && !track._scTried;
+    if (!tryRepair && !tryCloud) return false;
+
+    this.current = null;
+    const resume = next => {
+      if (this._destroyed) return;
+      if (next) this.tracks.unshift(next);
+      if (this.player.state.status === AudioPlayerStatus.Idle) {
+        this._playNext();
+        if (!this.current) this._armIdleTimer();
+      }
+    };
+
+    if (tryRepair) {
+      this._send('🔧 YouTube changed something... Yo is updating yt-dlp, one moment~');
+      Promise.resolve(MusicQueue.hooks.repair(raw)).catch(() => false).then(updated => {
+        if (updated) {
+          this._send('✨ Updated~! Trying that song again.');
+          resume({ ...track, _ytRetried: true });
+        } else {
+          // Sin versión nueva: directamente a SoundCloud.
+          this._cloudFallback({ ...track, _ytRetried: true }).then(resume);
+        }
+      });
+      return true;
+    }
+    this._cloudFallback(track).then(resume);
+    return true;
+  }
+
+  /** La misma canción desde SoundCloud, o null. */
+  async _cloudFallback(track) {
+    if (!config.ytdlp.soundcloudFallback) return null;
+    try {
+      const sc = await searchSoundCloud(track.title);
+      if (!sc) return null;
+      console.log(`[Music] Plan B: "${track.title}" desde SoundCloud → ${sc.title}`);
+      this._send(`☁️ YouTube didn't cooperate, so Yo found it on SoundCloud: **${sc.title}**`);
+      return { ...sc, requester: track.requester, requesterId: track.requesterId, _scFallback: true, _scTried: true };
+    } catch (err) {
+      console.debug('[Music] Plan B sin suerte:', err.message);
+      return null;
+    }
   }
 
   /** Cola vacía con autoplay: busca una canción parecida y la pone. */
@@ -817,6 +876,9 @@ class MusicQueue extends EventEmitter {
   isPlaying() { return this.player.state.status === AudioPlayerStatus.Playing; }
   isPaused()  { return this.player.state.status === AudioPlayerStatus.Paused; }
 }
+
+/** Ganchos que pone index.js: repair() actualiza yt-dlp tras un bloqueo. */
+MusicQueue.hooks = { repair: null };
 
 module.exports = MusicQueue;
 module.exports.ffmpegArgs = ffmpegArgs;

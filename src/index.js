@@ -47,7 +47,9 @@ const { Stats, setStats } = require('./stats');
 const { handleEventButton, socialHandlers } = require('./socialCommands');
 const { handleTtsChannelMessage } = require('./funCommands');
 const { YTDLP }            = require('./ytdlp');
-const { getVersion, startAutoUpdate, updateYtdlp, isUpdating } = require('./ytdlpUpdater');
+const { getVersion, startAutoUpdate, updateYtdlp, isUpdating, repair: repairYtdlp } = require('./ytdlpUpdater');
+const { youtubeHealth } = require('./youtubeHealth');
+const MusicQueue = require('./MusicQueue');
 const { getFfmpegVersion } = require('./ffmpeg');
 const { History }          = require('./history');
 const { version: VERSION } = require('../package.json');
@@ -84,6 +86,14 @@ client.once(Events.ClientReady, async () => {
     console.log(`[yt-dlp] Versión: ${v ?? 'no disponible'}`);
   });
   getFfmpegVersion().then(v => console.log(`[ffmpeg] Versión: ${v ?? 'no disponible'}`));
+  // Bloqueo de YouTube en plena canción: actualizar yt-dlp ya y reintentar.
+  MusicQueue.hooks.repair = async () => {
+    const updated = await repairYtdlp();
+    youtubeHealth.repaired(updated ? 'updated' : 'no-update');
+    const v = await getVersion();
+    if (v) ytdlpVersion = v;
+    return updated;
+  };
   if (config.ytdlp.autoUpdate) {
     startAutoUpdate({
       everyHours: config.ytdlp.updateEveryHours,
@@ -356,7 +366,8 @@ const apiAdapter = {
     user:      client.user?.tag ?? null,
     guilds:    client.guilds.cache.size,
     node:      process.version,
-    ytdlp:     { path: YTDLP, version: ytdlpVersion, autoUpdate: config.ytdlp.autoUpdate },
+    ytdlp:     { path: YTDLP, version: ytdlpVersion, autoUpdate: config.ytdlp.autoUpdate, channel: config.ytdlp.channel },
+    youtube:   youtubeHealth.snapshot(),
     ffmpeg:    await getFfmpegVersion(),
     pingMs:    client.isReady() && client.ws.ping >= 0 ? Math.round(client.ws.ping) : null,
     stats:     { ...sessionStats },
@@ -368,7 +379,8 @@ const apiAdapter = {
     const result = await updateYtdlp();
     const version = await getVersion();
     if (version) ytdlpVersion = version;
-    return { ok: result.status === 'updated' || result.status === 'current', version, message: result.message };
+    youtubeHealth.repaired(result.status);
+    return { ok: ['updated', 'current', 'rolledback'].includes(result.status), version, message: result.message };
   },
 
   history: limit => history.list(limit),
