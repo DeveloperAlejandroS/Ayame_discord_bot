@@ -58,3 +58,55 @@ test('shuffle conserva los elementos', () => {
   const a = [1, 2, 3, 4, 5, 6];
   assert.deepEqual([...r.shuffle([...a])].sort(), a);
 });
+
+test('SoundCloud: canciones y sets', () => {
+  assert.equal(r.isSoundCloudUrl('https://soundcloud.com/forss/flickermood'), true);
+  assert.equal(r.isSoundCloudUrl('soundcloud.com/forss/flickermood'), true);
+  assert.equal(r.isSoundCloudUrl('https://on.soundcloud.com/AbCd'), true);
+  assert.equal(r.isSoundCloudUrl('https://api-v2.soundcloud.com/tracks/295'), true);
+  assert.equal(r.isSoundCloudUrl('https://soundcloud.com.evil.com/x'), false);
+  assert.equal(r.isSoundCloudUrl('lofi soundcloud.com'), false);
+  assert.equal(r.isSoundCloudSet('https://soundcloud.com/forss/sets/soulhack'), true);
+  assert.equal(r.isSoundCloudSet('https://soundcloud.com/forss/flickermood'), false);
+  // Un enlace de SoundCloud no se confunde con una playlist de YouTube.
+  assert.equal(r.isPlaylistUrl('https://soundcloud.com/forss/sets/soulhack'), false);
+});
+
+test('directLineToTrack usa la URL de la página y no inventa miniaturas de YouTube', () => {
+  const t = r.directLineToTrack('293\tFlickermood\t213.9\tNA\thttps://soundcloud.com/forss/flickermood', 'https://on.soundcloud.com/x');
+  assert.deepEqual(t, { title: 'Flickermood', url: 'https://soundcloud.com/forss/flickermood', duration: '3:33', durationSec: 213, thumbnail: null });
+  assert.equal(r.directLineToTrack('9\tX\tNA\thttps://i/x.jpg\tNA', 'https://soundcloud.com/a/b').url, 'https://soundcloud.com/a/b');
+  // isVideoTrack es solo para búsquedas de YouTube: una pista de SoundCloud no pasaría.
+  assert.equal(r.isVideoTrack(t), false);
+});
+
+test('resolveListLazy: la primera enseguida, el resto en orden y por lotes', async () => {
+  const resolve = async q => {
+    if (q === 'mala') throw new Error('no existe');
+    return { title: q, url: `https://x/${q}` };
+  };
+  const batches = [];
+  const done = new Promise(res => {
+    const items = ['mala', 'a', 'b', 'mala', 'c', 'd', 'e'];
+    r.resolveListLazy(items, false, batch => { batches.push(batch.map(t => t.title)); if (batches.flat().length >= 4) res(); }, { title: 'L', resolve, concurrency: 2 })
+      .then(out => {
+        assert.equal(out.firstTrack.title, 'a');
+        assert.equal(out.totalEstimate, 7);
+      });
+  });
+  const warn = console.warn; console.warn = () => {};
+  const log2 = console.log; console.log = () => {};
+  try { await done; } finally { console.warn = warn; console.log = log2; }
+  assert.deepEqual(batches.flat(), ['b', 'c', 'd', 'e']);
+});
+
+test('resolveListLazy: deja de resolver si la cola ya no existe', async () => {
+  let resolved = 0;
+  const resolve = async q => { resolved++; return { title: q, url: q }; };
+  const log2 = console.log; console.log = () => {};
+  try {
+    await r.resolveListLazy(['1', '2', '3', '4', '5', '6'], false, () => false, { resolve, concurrency: 2 });
+    await new Promise(res => setTimeout(res, 50));
+  } finally { console.log = log2; }
+  assert.equal(resolved, 3); // la primera + un lote
+});

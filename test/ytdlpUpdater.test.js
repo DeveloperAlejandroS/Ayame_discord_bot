@@ -13,3 +13,13 @@ test('interpreta la salida de yt-dlp -U', () => {
   assert.equal(parseUpdateOutput(1, 'ERROR: Unable to write to C:\\x').status, 'error');
   assert.equal(parseUpdateOutput(-1, 'yt-dlp no está instalado').status, 'error');
 });
+
+test('parseFfmpegVersion', () => {
+  const { parseFfmpegVersion } = require('../src/ffmpeg');
+  assert.equal(parseFfmpegVersion('ffmpeg version 7.1 Copyright (c) 2000-2024'), '7.1');
+  assert.equal(parseFfmpegVersion('ffmpeg version 7.1-full_build-www.gyan.dev Copyright'), '7.1');
+  assert.equal(parseFfmpegVersion('ffmpeg version n6.0.1 Copyright'), '6.0.1');
+  assert.equal(parseFfmpegVersion('ffmpeg version N-129398-gbfce5ca571-20261129 Copyright'), 'N-129398-gbfce5ca571-20261129');
+  assert.equal(parseFfmpegVersion('bash: ffmpeg: command not found'), null);
+  assert.equal(parseFfmpegVersion(''), null);
+});

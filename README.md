@@ -28,21 +28,33 @@ En el Developer Portal activa el intent privilegiado **Message Content**.
 
 Todas las opciones (prefijo, logs, yt-dlp, API) están comentadas en `.env.example`.
 
-## Docker
+### Spotify y SoundCloud
 
-La imagen trae Node 22, ffmpeg y un yt-dlp actual, y corre sin root (usuario `node`).
+- **SoundCloud**: los enlaces de canciones (`soundcloud.com/artista/cancion`) y de sets
+  (`soundcloud.com/artista/sets/...`, hasta 100 canciones) van directos a yt-dlp.
+- **Spotify**: Spotify no deja reproducir su audio, así que cada canción se busca en YouTube como
+  «artista - título». Las canciones (`open.spotify.com/track/...` o `spotify:track:...`) funcionan
+  sin configurar nada. Para **álbumes y playlists** (hasta 100 canciones) hacen falta
+  `SPOTIFY_CLIENT_ID` y `SPOTIFY_CLIENT_SECRET` en `.env`: crea una app gratis en
+  <https://developer.spotify.com/dashboard> y copia sus claves. La primera canción suena enseguida
+  y el resto se va buscando y añadiendo a la cola en segundo plano. Las playlists creadas por el
+  propio Spotify (Descubrimiento semanal, Top 50...) no se pueden leer con la API.
+
+## Docker
 
 ```bash
 docker build -t ayame .
-mkdir -p data && sudo chown 1000:1000 data   # en Linux: la carpeta tiene que ser del usuario node
-docker run -d --name ayame --restart unless-stopped --env-file .env -v ./data:/app/data ayame
+docker run -d --name ayame --restart unless-stopped --env-file .env \
+  -v ayame-data:/app/data -v ayame-logs:/app/logs ayame
 ```
 
-- `data/` guarda los ajustes, las playlists y la cola: móntala para no perderlos al recrear el contenedor.
-- La API del launcher solo escucha en `127.0.0.1`, que dentro del contenedor no es accesible desde
-  fuera, así que en Docker lo normal es `API_ENABLED=false` (la imagen ya lo trae así).
-- Los logs salen por `docker logs ayame`; si no quieres además la copia en archivo, pon `LOG_TO_FILE=false`.
-- yt-dlp se actualiza solo al arrancar y cada 24 h; reconstruir la imagen también trae la última versión.
+La imagen (Node 22 slim) trae ffmpeg y yt-dlp, que se sigue actualizando solo. `DATA_DIR`
+(`/app/data`) y `LOG_DIR` (`/app/logs`) son volúmenes para no perder ajustes, colas,
+historial ni logs. `.env` no entra en la imagen: se pasa con `--env-file`.
+
+La API local sigue escuchando solo en `127.0.0.1`, pero **dentro del contenedor**: desde fuera
+no se puede llegar a ella, así que dentro de Docker el launcher no puede controlar el bot (solo
+sirve para usar Ayame desde Discord).
 
 ## Tests
 
@@ -62,7 +74,7 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 
 | Comando | Qué hace |
 |---|---|
-| `!play <canción / URL / playlist>` (`!p`) | Reproduce o añade a la cola |
+| `!play <canción / URL / playlist>` (`!p`) | Reproduce o añade a la cola. Acepta YouTube, SoundCloud y Spotify (ver abajo) |
 | `!play <playlist> shuffle` | Carga una playlist mezclada |
 | `!skip` (`!s`) | Salta la canción. Con 3 o más oyentes pide votos (la mitad) |
 | `!forceskip` (`!fs`) | Salta sin votación (DJ) |
@@ -167,7 +179,10 @@ src/
 ├── timeutil.js    ← tiempos para !seek y la barra de progreso
 ├── commands.js    ← comandos de música y botones
 ├── MusicQueue.js  ← cola y reproductor por servidor (URL directa o yt-dlp → ffmpeg → Discord)
-├── resolver.js    ← búsqueda y playlists con yt-dlp
+├── resolver.js    ← búsqueda y playlists con yt-dlp (YouTube y SoundCloud)
+├── spotify.js     ← enlaces de Spotify → búsquedas en YouTube
+├── history.js     ← historial de canciones (data/history.json)
+├── ffmpeg.js      ← versión de ffmpeg para /health
 ├── ytdlp.js       ← localiza el ejecutable de yt-dlp
 ├── streamUrl.js   ← URL directa del audio (caché con caducidad) y motivos de fallo
 ├── games.js       ← !freegames y !deals
@@ -185,11 +200,18 @@ piden la cabecera `Authorization: Bearer <token>`.
 
 | Ruta | Qué hace |
 |---|---|
-| `GET /health` | Versión, sesión, servidores, versión de yt-dlp |
-| `GET /status` | Colas por servidor (canción actual, pausa, loop, siguientes 50) |
+| `GET /health` | Versión, sesión, servidores, versión de yt-dlp y de ffmpeg (`ffmpeg`) |
+| `GET /status` | Colas por servidor (canción actual, pausa, loop, siguientes 50) y `filters` (filtros disponibles) |
 | `POST /play` | `{ "query": "...", "guildId"?: "..." }` reproduce o añade a la cola |
 | `POST /control` | `{ "action": "skip" \| "stop" \| "pause" \| "resume" \| "replay" \| "clear", "guildId"?: "..." }`, y también `volume` (`value`), `seek` (`seconds`), `remove` (`index`), `move` (`from`, `to`), `filter` (`name` o `null`), `autoplay` (`enabled`) |
 | `GET /events` | Eventos en vivo (Server-Sent Events): `hello`, `track`, `queue`, `idle`, `skip`, `state`, `log`. Acepta `?token=` |
+| `POST /ytdlp/update` | Actualiza yt-dlp ahora: `{ ok, version, message }` (409 si ya se está actualizando) |
+| `GET /history?limit=N` | Últimas canciones reproducidas (30 por defecto, máx. 100), la más reciente primero |
+| `GET /alerts` | Avisos de juegos: lo que encontró la última revisión, cuándo toca la siguiente y los ajustes y canales de cada servidor |
+| `POST /alerts/check` | Revisa las tiendas ahora y publica lo nuevo: `{ ok, free, deals }` (409 si ya hay una revisión) |
+| `POST /alerts/config` | `{ guildId, enabled?, channelId?, minDiscount? }` cambia los avisos de un servidor |
+
+La forma exacta de cada respuesta está en el comentario del principio de `src/api.js`.
 
 Ejemplo en PowerShell:
 

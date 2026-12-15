@@ -38,12 +38,14 @@ const {
 const { PREFIX_COMMANDS: COMMANDS } = require('./registry');
 const { registerGuildCommands, runSlashCommand, handleAutocomplete } = require('./slash');
 const { guildSettings, queueStore, playlists } = require('./settings');
-const { startApi }         = require('./api');
+const { startApi, HttpError } = require('./api');
 const bus                  = require('./bus');
 const { FILTERS, getFilter } = require('./filters');
 const { Alerts, setAlerts, getAlerts } = require('./alerts');
 const { YTDLP }            = require('./ytdlp');
-const { getVersion, startAutoUpdate } = require('./ytdlpUpdater');
+const { getVersion, startAutoUpdate, updateYtdlp, isUpdating } = require('./ytdlpUpdater');
+const { getFfmpegVersion } = require('./ffmpeg');
+const { History }          = require('./history');
 const { version: VERSION } = require('../package.json');
 
 if (!config.token) {
@@ -77,6 +79,7 @@ client.once(Events.ClientReady, async () => {
     ytdlpVersion = v;
     console.log(`[yt-dlp] Versión: ${v ?? 'no disponible'}`);
   });
+  getFfmpegVersion().then(v => console.log(`[ffmpeg] Versión: ${v ?? 'no disponible'}`));
   if (config.ytdlp.autoUpdate) {
     startAutoUpdate({
       everyHours: config.ytdlp.updateEveryHours,
@@ -104,10 +107,24 @@ const persistSoon = ({ guildId }) => {
   queueStore.saveSoon(guildId, () => getQueue(guildId)?.persistState());
 };
 for (const ev of ['queue', 'track', 'state', 'idle']) bus.on(ev, persistSoon);
+
 // La posición también cambia sin eventos: se guarda cada 15 s mientras suena.
 setInterval(() => {
   for (const q of allQueues()) if (q.current) persistSoon({ guildId: q.guildId });
 }, 15_000).unref();
+
+// ── Historial (GET /history) ──────────────────────────────────────────────────
+// Cada canción se apunta al empezar a sonar (el evento 'track' sale justo ahí).
+const history = new History({ dataDir: config.dataDir });
+bus.on('track', ({ guildId }) => {
+  const track = getQueue(guildId)?.current;
+  if (!track) return;
+  try {
+    history.add({ guildId, guildName: client.guilds.cache.get(guildId)?.name ?? null, track });
+  } catch (err) {
+    console.error('[History]', err.message);
+  }
+});
 
 async function restoreSavedQueues() {
   for (const guildId of queueStore.list()) {
@@ -283,6 +300,11 @@ function queueFor(guildId) {
   return allQueues().find(q => q.current) ?? allQueues()[0] ?? null;
 }
 
+function readyAlerts() {
+  const a = getAlerts();
+  if (!a) throw new HttpError(503, 'los avisos aún se están preparando; prueba en un momento');
+  return a;
+}
 // Contadores de la sesión para el launcher.
 const sessionStats = { songs: 0, skips: 0 };
 bus.on('track', () => { sessionStats.songs++; });
@@ -297,7 +319,7 @@ const LAUNCHER_SETTINGS = {
 };
 
 const apiAdapter = {
-  health: () => ({
+  health: async () => ({
     ok:        client.isReady(),
     version:   VERSION,
     uptimeSec: Math.round((Date.now() - startedAt) / 1000),
@@ -305,10 +327,32 @@ const apiAdapter = {
     guilds:    client.guilds.cache.size,
     node:      process.version,
     ytdlp:     { path: YTDLP, version: ytdlpVersion, autoUpdate: config.ytdlp.autoUpdate },
+    ffmpeg:    await getFfmpegVersion(),
     pingMs:    client.isReady() && client.ws.ping >= 0 ? Math.round(client.ws.ping) : null,
     stats:     { ...sessionStats },
     alerts:    { nextRunAt: getAlerts()?.nextRunAt ?? null, lastRunAt: getAlerts()?.lastRunAt ?? null, everyHours: config.alertsEveryHours },
   }),
+
+  updateYtdlp: async () => {
+    if (isUpdating()) throw new HttpError(409, 'ya hay una actualización de yt-dlp en marcha');
+    const result = await updateYtdlp();
+    const version = await getVersion();
+    if (version) ytdlpVersion = version;
+    return { ok: result.status === 'updated' || result.status === 'current', version, message: result.message };
+  },
+
+  history: limit => history.list(limit),
+
+  alerts: () => readyAlerts().overview(),
+
+  checkAlerts: async () => {
+    const a = readyAlerts();
+    if (a.running) throw new HttpError(409, 'ya hay una revisión de avisos en marcha');
+    await a.run({ force: true });
+    return { ok: a.lastCheckOk, free: a.found.free.length, deals: a.found.deals.length };
+  },
+
+  alertsConfig: (guildId, patch) => readyAlerts().configure(guildId, patch),
 
   guilds: () => [...client.guilds.cache.values()].map(g => {
     const cfg = guildSettings.get(g.id);
@@ -437,6 +481,7 @@ function shutdown(signal) {
   }
   try { guildSettings.flush(); } catch (err) { console.error('[Store]', err.message); }
   try { playlists.flush(); } catch (err) { console.error('[Playlists]', err.message); }
+  try { history.flush(); } catch (err) { console.error('[History]', err.message); }
   try { if (api) fs.rmSync(config.api.infoFile, { force: true }); } catch {}
   Promise.allSettled([api?.close(), client.destroy()])
     .finally(() => exitWithLogs(0));

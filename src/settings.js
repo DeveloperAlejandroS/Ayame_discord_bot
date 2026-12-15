@@ -14,6 +14,7 @@ const DEFAULTS = Object.freeze({
   volume:   100,           // volumen por defecto (%)
   autoplay: false,         // al acabar la cola, seguir con canciones parecidas
   alertsChannelId: null,   // canal de avisos (null = sin avisos)
+  alertsEnabled:   true,   // pausa los avisos sin olvidar el canal (launcher)
   alertFreeGames:  true,   // juegos gratis de Epic
   alertDeals:      false,  // ofertas de CheapShark
   dealsMinDiscount: 75,    // % mínimo de descuento para avisar

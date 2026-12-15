@@ -1,12 +1,19 @@
-node_modules
-data
-logs
+# Nunca dentro de la imagen: el token va por --env-file
 .env
+.env.*
+!.env.example
+
+node_modules
+logs
+data
 .ayame-api.json
-.git
-.github
 .play-trigger
 yt-dlp
 yt-dlp.exe
+
+.git
+.github
+test
+*.md
 Dockerfile
 .dockerignore

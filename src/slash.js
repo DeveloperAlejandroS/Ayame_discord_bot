@@ -114,7 +114,8 @@ function cachedSearch(query, search = searchTracks) {
 /** Opciones para /play: resultados de YouTube con su duración. */
 async function playChoices(value, search) {
   const q = value.trim();
-  if (q.length < 2 || YT_URL_REGEX.test(q)) return [];
+  // Con un enlace (YouTube, Spotify, SoundCloud...) no hay nada que sugerir.
+  if (q.length < 2 || YT_URL_REGEX.test(q) || /^(https?:\/\/|spotify:)/i.test(q)) return [];
   const tracks = await cachedSearch(q, search);
   return tracks.slice(0, 5).map(t => ({
     name:  truncate(`${t.title} (${t.duration})`),

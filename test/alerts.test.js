@@ -95,6 +95,101 @@ test('embeds válidos', () => {
   assert.ok(dealsEmbed([deal(1, 90)], 75).toJSON().description.includes('−90%'));
 });
 
+// ── Datos para el launcher (GET /alerts, POST /alerts/config) ────────────────
+
+function launcherSetup() {
+  const saved = {};
+  const defaults = { alertsChannelId: null, alertsEnabled: true, alertFreeGames: true, alertDeals: false, dealsMinDiscount: 75 };
+  const settings = {
+    get: id => ({ ...defaults, ...(saved[id] ?? {}) }),
+    set: (id, patch) => { saved[id] = { ...(saved[id] ?? {}), ...patch }; return settings.get(id); },
+  };
+  const chan = (id, name, type, canSend = true, rawPosition = 0) => ({
+    id, name, type, rawPosition, permissionsFor: () => ({ has: () => canSend }), send: async () => {},
+  });
+  const channels = new Map([
+    ['200000', chan('200000', 'general', ChannelType.GuildText, true, 2)],
+    ['100000', chan('100000', 'anuncios', ChannelType.GuildAnnouncement, true, 1)],
+    ['300000', chan('300000', 'voz', ChannelType.GuildVoice)],
+    ['400000', chan('400000', 'solo-lectura', ChannelType.GuildText, false)],
+  ]);
+  const guild = { id: '123456', name: 'Servidor', channels: { cache: channels }, members: { me: {} } };
+  const client = { guilds: { cache: new Map([[guild.id, guild]]) } };
+  const store = new JsonStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ayame-al-')), 'alerts.json'));
+  const alerts = new Alerts({
+    client, settings, store,
+    fetchers: {
+      epic: async () => ({ now: [{ ...epicGame('a'), thumb: 'https://img/a.png' }], next: [] }),
+      deals: async () => [deal(1, 90, { thumb: 'https://img/1.png', salePrice: '1.99', normalPrice: '19.99' }), deal(2, 40)],
+    },
+  });
+  return { alerts, saved };
+}
+
+test('overview: sin revisar aún, listas vacías y canales donde puede escribir', () => {
+  const { alerts } = launcherSetup();
+  const o = alerts.overview();
+  assert.deepEqual(o.free, []);
+  assert.deepEqual(o.deals, []);
+  assert.equal(o.lastCheck, null);
+  assert.deepEqual(o.guilds, [{
+    guildId: '123456', guildName: 'Servidor', enabled: false, channelId: null, minDiscount: 75,
+    channels: [{ id: '100000', name: 'anuncios' }, { id: '200000', name: 'general' }],
+  }]);
+});
+
+test('run({ force }) consulta las tiendas aunque nadie tenga avisos y guarda lo encontrado', async () => {
+  const { alerts } = launcherSetup();
+  const r = await alerts.run({ force: true });
+  assert.deepEqual(r, {}); // no publica en ningún sitio
+  assert.ok(alerts.lastCheckOk);
+  assert.ok(alerts.lastCheck);
+  assert.deepEqual(alerts.found.free, [{ title: 'Epic a', url: 'https://store.epicgames.com/p/a', store: 'Epic Games', endsAt: '2026-12-18T16:00:00.000Z', image: 'https://img/a.png' }]);
+  assert.deepEqual(alerts.found.deals[0], {
+    title: 'Game 1', url: 'https://www.cheapshark.com/redirect?dealID=d1', store: 'Steam',
+    discount: 90, price: 1.99, normalPrice: 19.99, image: 'https://img/1.png',
+  });
+  assert.equal(alerts.found.deals.length, 2); // sin servidores con ofertas no hay umbral
+});
+
+test('start: everyHours y nextCheck', () => {
+  const { alerts } = launcherSetup();
+  alerts.start(6);
+  try {
+    assert.equal(alerts.everyHours, 6);
+    assert.ok(Date.parse(alerts.nextCheck) > Date.now());
+  } finally {
+    alerts.stop();
+  }
+  assert.equal(alerts.nextCheck, null);
+});
+
+test('configure: valida el canal y guarda con los nombres de settings', () => {
+  const { alerts, saved } = launcherSetup();
+  assert.throws(() => alerts.configure('999999', {}), e => e.status === 404);
+  assert.throws(() => alerts.configure('123456', { channelId: '555555' }), e => e.status === 400);  // de otro servidor
+  assert.throws(() => alerts.configure('123456', { channelId: '300000' }), e => e.status === 400);  // de voz
+  assert.throws(() => alerts.configure('123456', { channelId: '400000' }), e => e.status === 400);  // sin permisos
+  assert.throws(() => alerts.configure('123456', { enabled: true }), e => e.status === 400);        // sin canal
+  assert.equal(saved['123456'], undefined);
+
+  const g = alerts.configure('123456', { enabled: true, channelId: '200000', minDiscount: 80.4 });
+  assert.deepEqual(saved['123456'], { alertsChannelId: '200000', alertsEnabled: true, dealsMinDiscount: 80 });
+  assert.equal(g.enabled, true);
+  assert.equal(g.channelId, '200000');
+  assert.equal(g.minDiscount, 80);
+
+  assert.equal(alerts.configure('123456', { enabled: false }).enabled, false); // pausa sin olvidar el canal
+  assert.equal(saved['123456'].alertsChannelId, '200000');
+  assert.equal(alerts.configure('123456', { channelId: null }).channelId, null);
+});
+
+test('avisos pausados: no se publican', async () => {
+  const { alerts, sent } = setup({ cfg: { alertsEnabled: false } });
+  assert.deepEqual(await alerts.run(), {});
+  assert.equal(sent.length, 0);
+});
+
 test('start programa la primera revisión y stop la cancela', () => {
   const alerts = new Alerts({ client: { guilds: { cache: new Map() } }, settings: { get: () => ({}) }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ayame-al-')), now: () => 1000 });
   alerts.start(3);
