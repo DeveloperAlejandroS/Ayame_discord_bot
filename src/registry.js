@@ -1,0 +1,122 @@
+'use strict';
+
+// Registro único de comandos. Cada comando se escribe una vez y sirve para el
+// prefijo (!play) y para la barra (/play). Para la barra, `toArgs` convierte
+// las opciones de Discord en la misma lista de argumentos que da el prefijo.
+
+const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType } = require('discord.js');
+const c = require('./commands');
+const { handleFreeGames, handleDeals } = require('./games');
+
+const str  = (i, n) => i.options.getString(n) ?? undefined;
+const int  = (i, n) => i.options.getInteger(n) ?? undefined;
+const defined = (...xs) => xs.filter(x => x !== undefined && x !== null).map(String);
+
+/**
+ * @typedef {object} CommandDef
+ * @property {string}   name
+ * @property {string[]} [aliases]
+ * @property {Function} run              handler(messageLike, args)
+ * @property {string}   description      texto de la barra (máx. 100)
+ * @property {(b: SlashCommandBuilder) => void} [options]
+ * @property {(i: import('discord.js').ChatInputCommandInteraction) => string[]} [toArgs]
+ */
+
+/** @type {CommandDef[]} */
+const COMMAND_DEFS = [
+  {
+    name: 'play', aliases: ['p'], run: c.play,
+    description: 'Play a song, URL or playlist',
+    options: b => b
+      .addStringOption(o => o.setName('query').setDescription('Song name, YouTube URL or playlist').setRequired(true).setAutocomplete(true).setMaxLength(500))
+      .addBooleanOption(o => o.setName('shuffle').setDescription('Shuffle the playlist')),
+    toArgs: i => [...str(i, 'query').split(/\s+/), ...(i.options.getBoolean('shuffle') ? ['shuffle'] : [])],
+  },
+  { name: 'skip', aliases: ['s'], run: c.skip, description: 'Skip the song (votes with 3+ listeners)' },
+  { name: 'forceskip', aliases: ['fs'], run: c.forceSkip, description: 'Skip without voting (DJ)' },
+  { name: 'stop', aliases: ['leave'], run: c.stop, description: 'Stop, clear the queue and leave' },
+  { name: 'pause', run: c.pause, description: 'Pause the music' },
+  { name: 'resume', run: c.resume, description: 'Resume the music' },
+  { name: 'queue', aliases: ['q'], run: c.showQueue, description: 'Show the queue' },
+  { name: 'np', aliases: ['nowplaying'], run: c.nowPlaying, description: 'Show the current song with buttons' },
+  { name: 'loop', run: c.loop, description: 'Loop the current song' },
+  { name: 'shuffle', run: c.shuffle, description: 'Shuffle the queue' },
+  {
+    name: 'volume', aliases: ['vol'], run: c.volume,
+    description: 'Show or set the volume (0-200)',
+    options: b => b.addIntegerOption(o => o.setName('value').setDescription('0 to 200').setMinValue(0).setMaxValue(200)),
+    toArgs: i => defined(int(i, 'value')),
+  },
+  {
+    name: 'seek', run: c.seek,
+    description: 'Jump to a point in the song',
+    options: b => b.addStringOption(o => o.setName('time').setDescription('1:30, 90, +15 or -10').setRequired(true).setMaxLength(12)),
+    toArgs: i => defined(str(i, 'time')),
+  },
+  { name: 'replay', run: c.replay, description: 'Restart the current song' },
+  {
+    name: 'remove', aliases: ['rm'], run: c.remove,
+    description: 'Remove a song from the queue',
+    options: b => b.addIntegerOption(o => o.setName('position').setDescription('Position in the queue').setRequired(true).setMinValue(1).setAutocomplete(true)),
+    toArgs: i => defined(int(i, 'position')),
+  },
+  {
+    name: 'move', aliases: ['mv'], run: c.move,
+    description: 'Move a song in the queue',
+    options: b => b
+      .addIntegerOption(o => o.setName('from').setDescription('Current position').setRequired(true).setMinValue(1).setAutocomplete(true))
+      .addIntegerOption(o => o.setName('to').setDescription('New position').setRequired(true).setMinValue(1).setAutocomplete(true)),
+    toArgs: i => defined(int(i, 'from'), int(i, 'to')),
+  },
+  { name: 'clear', run: c.clear, description: 'Empty the queue (keeps the current song)' },
+  { name: 'help', run: c.help, description: 'Everything Ayame can do' },
+  { name: 'freegames', run: handleFreeGames, description: 'Free games on Epic and more' },
+  { name: 'deals', run: handleDeals, description: 'Top 10 game deals right now' },
+  {
+    name: 'prefix', run: c.prefixCmd,
+    description: 'Show or change the command prefix (admins)',
+    admin: true,
+    options: b => b.addStringOption(o => o.setName('new').setDescription('1 to 5 characters').setMaxLength(5)),
+    toArgs: i => defined(str(i, 'new')),
+  },
+  {
+    name: 'dj', run: c.dj,
+    description: 'Set or remove the DJ role (admins)',
+    admin: true,
+    options: b => b
+      .addRoleOption(o => o.setName('role').setDescription('DJ role'))
+      .addBooleanOption(o => o.setName('off').setDescription('Remove the DJ role')),
+    toArgs: i => i.options.getBoolean('off') ? ['off'] : defined(i.options.getRole('role')?.id),
+  },
+  {
+    name: 'voteskip', run: c.voteskip,
+    description: 'Turn vote skip on or off',
+    options: b => b.addBooleanOption(o => o.setName('enabled').setDescription('On or off')),
+    toArgs: i => {
+      const v = i.options.getBoolean('enabled');
+      return v === null ? [] : [v ? 'on' : 'off'];
+    },
+  },
+];
+
+/** Mapa nombre/alias → handler para los comandos con prefijo. */
+const PREFIX_COMMANDS = Object.assign(Object.create(null), Object.fromEntries(
+  COMMAND_DEFS.flatMap(d => [d.name, ...(d.aliases ?? [])].map(n => [n, d.run])),
+)); // sin prototipo: "!constructor" no debe encontrar nada
+
+const BY_NAME = new Map(COMMAND_DEFS.map(d => [d.name, d]));
+
+/** Definiciones JSON para registrar en Discord. */
+function slashCommandData() {
+  return COMMAND_DEFS.map(d => {
+    const b = new SlashCommandBuilder()
+      .setName(d.name)
+      .setDescription(d.description)
+      .setContexts(InteractionContextType.Guild);
+    if (d.admin) b.setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild);
+    d.options?.(b);
+    return b.toJSON();
+  });
+}
+
+module.exports = { COMMAND_DEFS, PREFIX_COMMANDS, BY_NAME, slashCommandData };

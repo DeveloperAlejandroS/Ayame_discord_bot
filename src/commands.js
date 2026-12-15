@@ -1,6 +1,6 @@
 'use strict';
 
-const { EmbedBuilder, MessageFlags }          = require('discord.js');
+const { EmbedBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { VoiceConnectionStatus }               = require('@discordjs/voice');
 const MusicQueue                              = require('./MusicQueue');
 const {
@@ -628,52 +628,91 @@ function voteskip(message, args) {
 
 // ── !help ─────────────────────────────────────────────────────────────────────
 
+const HELP_PAGES = {
+  home:   { label: 'Home',   emoji: '🌸' },
+  music:  { label: 'Music',  emoji: '🎵' },
+  queue:  { label: 'Queue',  emoji: '📋' },
+  games:  { label: 'Games',  emoji: '🎮' },
+  server: { label: 'Server', emoji: '⚙️' },
+};
+
+function helpLines(page, p) {
+  const c = (cmd, desc) => `\`${p}${cmd}\` — ${desc}`;
+  switch (page) {
+    case 'music': return [
+      c('play <song / URL / playlist>', 'play or add to the queue (`shuffle` to mix a playlist)'),
+      c('pause', 'pause') , c('resume', 'resume'),
+      c('skip', 'skip (with 3+ listeners, needs half of the votes)'),
+      c('forceskip', 'skip without voting (DJ)'),
+      c('stop', 'stop, clear the queue and leave'),
+      c('np', 'now playing with buttons'),
+      c('volume [0-200]', 'show or set the volume'),
+      c('seek <1:30 | 90 | +15 | -10>', 'jump in the song'),
+      c('replay', 'restart the song'),
+      c('loop', 'loop the current song'),
+    ];
+    case 'queue': return [
+      c('queue', 'show the queue'),
+      c('shuffle', 'shuffle it'),
+      c('remove <n>', 'remove song #n'),
+      c('move <from> <to>', 'move a song'),
+      c('clear', 'empty the queue (the current song keeps playing)'),
+    ];
+    case 'games': return [
+      c('freegames', 'free games on Epic, Steam & more'),
+      c('deals', 'top 10 game deals right now'),
+    ];
+    case 'server': return [
+      c('prefix [new]', 'show or change my prefix (admins)'),
+      c('dj [@role | off]', 'DJ role: only DJs control stop, volume, seek... (admins)'),
+      c('voteskip [on | off]', 'turn vote skip on or off (DJs)'),
+    ];
+    default: return [
+      'Hai~! Here\'s everything I can do for you! 💕',
+      '',
+      `Use my prefix \`${p}\` or the slash commands: type \`/\` and pick me~ ✨`,
+      '',
+      '🎵 **Music** — play, skip, volume, seek...',
+      '📋 **Queue** — see, move and clean up the queue',
+      '🎮 **Games** — free games and deals',
+      '⚙️ **Server** — prefix, DJ role and vote skip',
+    ];
+  }
+}
+
+function helpEmbed(page, prefix) {
+  const info = HELP_PAGES[page] ?? HELP_PAGES.home;
+  return new EmbedBuilder()
+    .setColor(COLORS.primary)
+    .setAuthor({ name: `🌸 Ayame — ${page === 'home' ? 'Commands' : info.label}` })
+    .setDescription(helpLines(page, prefix).join('\n'))
+    .setFooter({ text: 'You can also use the buttons on the player! 🎀' });
+}
+
+function helpButtons(active) {
+  return new ActionRowBuilder().addComponents(
+    Object.entries(HELP_PAGES).map(([id, { label, emoji }]) => new ButtonBuilder()
+      .setCustomId(`help_${id}`)
+      .setLabel(label)
+      .setEmoji(emoji)
+      .setStyle(id === active ? ButtonStyle.Primary : ButtonStyle.Secondary)),
+  );
+}
+
 function help(message) {
-  const p = guildSettings.get(message.guildId).prefix;
-  const c = (cmd, desc) => `\`${p}${cmd}\` ${desc}`;
-  return message.reply({
-    embeds: [
-      new EmbedBuilder()
-        .setColor(COLORS.primary)
-        .setAuthor({ name: '🌸 Ayame — Commands' })
-        .setDescription('Hai~! Here\'s everything I can do for you! 💕')
-        .addFields(
-          { name: '🎵 Music', value: [
-            c('play <song / URL / playlist>', 'play or add to the queue'),
-            c('play <playlist> shuffle', 'load a playlist shuffled'),
-            c('pause', '/ ') + c('resume', ''),
-            c('skip', 'skip (votes with 3+ listeners)') + ' · ' + c('forceskip', 'DJ'),
-            c('stop', 'stop and leave'),
-            c('np', 'now playing with buttons'),
-            c('volume [0-200]', 'show or set the volume'),
-            c('seek <1:30 | 90 | +15 | -10>', 'jump in the song'),
-            c('replay', 'restart the song'),
-            c('loop', 'loop the current song'),
-          ].join('\n') },
-          { name: '📋 Queue', value: [
-            c('queue', 'show the queue'),
-            c('shuffle', 'shuffle it'),
-            c('remove <n>', 'remove song #n'),
-            c('move <from> <to>', 'move a song'),
-            c('clear', 'empty the queue (keeps the current song)'),
-          ].join('\n') },
-          { name: '🎮 Games', value: [
-            c('freegames', 'free games on Epic & more'),
-            c('deals', 'top 10 game deals'),
-          ].join('\n') },
-          { name: '⚙️ Server (admins)', value: [
-            c('prefix [new]', 'show or change my prefix'),
-            c('dj [@role | off]', 'DJ role for the controls'),
-            c('voteskip [on | off]', 'vote to skip'),
-          ].join('\n') },
-        )
-        .setFooter({ text: 'You can also use the buttons on the player! 🎀' }),
-    ],
-  });
+  const { prefix } = guildSettings.get(message.guildId);
+  return message.reply({ embeds: [helpEmbed('home', prefix)], components: [helpButtons('home')] });
+}
+
+/** Botones de la ayuda: cambian de página en el mismo mensaje. */
+async function handleHelpButton(interaction) {
+  const page = interaction.customId.slice('help_'.length);
+  const { prefix } = guildSettings.get(interaction.guildId);
+  return interaction.update({ embeds: [helpEmbed(page, prefix)], components: [helpButtons(page)] });
 }
 
 module.exports = {
   play, skip, forceSkip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
-  handleButton, getQueue, allQueues, getLastTextChannelId,
+  handleButton, handleHelpButton, helpEmbed, getQueue, allQueues, getLastTextChannelId,
 };

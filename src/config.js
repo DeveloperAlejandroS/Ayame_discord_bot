@@ -33,6 +33,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
     token:        env.DISCORD_TOKEN || '',
     prefix:       (env.PREFIX || '!').trim() || '!',
     dataDir:      resolve(env.DATA_DIR, 'data'),
+    slashCommands: bool(env.SLASH_COMMANDS, true),
     idleTimeoutMs: int(env.IDLE_TIMEOUT_MIN, 3, { min: 1, max: 120 }) * 60 * 1000,
 
     log: Object.freeze({

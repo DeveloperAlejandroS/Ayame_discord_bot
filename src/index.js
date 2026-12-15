@@ -32,13 +32,11 @@ logger = new Logger(config.log).install();
 const fs   = require('fs');
 const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { setRandomStatus, NAME }       = require('./personality');
-const { handleFreeGames, handleDeals } = require('./games');
 const {
-  play, skip, forceSkip, stop, pause, resume,
-  showQueue, loop, shuffle, nowPlaying, help,
-  volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
-  handleButton, getQueue, allQueues, getLastTextChannelId,
+  play, handleButton, handleHelpButton, getQueue, allQueues, getLastTextChannelId,
 } = require('./commands');
+const { PREFIX_COMMANDS: COMMANDS } = require('./registry');
+const { registerGuildCommands, runSlashCommand, handleAutocomplete } = require('./slash');
 const { guildSettings }    = require('./settings');
 const { startApi }         = require('./api');
 const bus                  = require('./bus');
@@ -65,31 +63,6 @@ const client = new Client({
   ],
 });
 
-const COMMANDS = {
-  play,       p: play,
-  skip,       s: skip,
-  forceskip:  forceSkip, fs: forceSkip,
-  stop,       leave: stop,
-  pause,
-  resume,
-  queue:      showQueue, q: showQueue,
-  loop,
-  shuffle,
-  np:         nowPlaying,
-  nowplaying: nowPlaying,
-  volume,     vol: volume,
-  seek,
-  replay,
-  remove,     rm: remove,
-  move,       mv: move,
-  clear,
-  prefix:     prefixCmd,
-  dj,
-  voteskip,
-  help,
-  freegames:  handleFreeGames,
-  deals:      handleDeals,
-};
 
 // ── Ready ─────────────────────────────────────────────────────────────────────
 
@@ -109,6 +82,13 @@ client.once(Events.ClientReady, async () => {
     });
   }
   if (config.api.enabled) await startLauncherApi();
+  if (config.slashCommands) {
+    for (const guild of client.guilds.cache.values()) await registerGuildCommands(guild);
+  }
+});
+
+client.on(Events.GuildCreate, guild => {
+  if (config.slashCommands) registerGuildCommands(guild);
 });
 
 // ── Messages ──────────────────────────────────────────────────────────────────
@@ -135,12 +115,18 @@ client.on(Events.MessageCreate, async (message) => {
 // ── Button interactions ───────────────────────────────────────────────────────
 
 client.on(Events.InteractionCreate, async (interaction) => {
-  if (!interaction.isButton()) return;
-  if (!interaction.customId.startsWith('player_')) return;
+  if (!interaction.inGuild()) return;
+
+  if (interaction.isAutocomplete()) return handleAutocomplete(interaction);
+
   try {
-    await handleButton(interaction);
+    if (interaction.isChatInputCommand()) return await runSlashCommand(interaction);
+    if (interaction.isButton()) {
+      if (interaction.customId.startsWith('player_')) return await handleButton(interaction);
+      if (interaction.customId.startsWith('help_'))   return await handleHelpButton(interaction);
+    }
   } catch (err) {
-    console.error('[Button Error]', err.message);
+    console.error(`[Interaction: ${interaction.commandName ?? interaction.customId}]`, err.message);
     const payload = { content: 'Kyaa~! Something went wrong~ 🥺', flags: MessageFlags.Ephemeral };
     const send = interaction.deferred || interaction.replied
       ? interaction.followUp(payload)

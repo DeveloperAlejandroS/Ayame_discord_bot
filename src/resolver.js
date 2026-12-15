@@ -84,6 +84,21 @@ async function resolveTrack(query) {
   return track;
 }
 
+// ── Búsqueda para el autocompletado ──────────────────────────────────────────
+
+/**
+ * Busca hasta `limit` vídeos en YouTube. Pensado para el autocompletado de
+ * /play, que tiene 3 s para responder: por eso el tiempo límite es corto.
+ */
+async function searchTracks(query, limit = 5, timeoutMs = 2500) {
+  const lines = await runYtdlp([
+    '--flat-playlist', '--no-warnings',
+    '--print', PRINT_FMT,
+    '--', `ytsearch${limit}:${query}`,
+  ], timeoutMs);
+  return lines.map(lineToTrack).filter(Boolean);
+}
+
 // ── Playlist ──────────────────────────────────────────────────────────────────
 
 const PLAYLIST_FMT = PRINT_FMT + '\t%(playlist_title)s';
@@ -184,6 +199,8 @@ function extractShuffleFlag(args) {
 
 module.exports = {
   resolveTrack,
+  searchTracks,
+  YT_URL_REGEX,
   resolvePlaylistLazy,
   isPlaylistUrl,
   isRadioUrl,

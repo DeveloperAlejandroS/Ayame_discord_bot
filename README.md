@@ -38,7 +38,11 @@ GitHub Actions los ejecuta en cada push y PR, en Linux y Windows.
 
 ## Comandos
 
-El prefijo por defecto es `!` y cada servidor puede cambiarlo con `!prefix`.
+El prefijo por defecto es `!` y cada servidor puede cambiarlo con `!prefix`. Todos los comandos
+existen también con barra (`/play`, `/skip`, `/volume`...). `/play` sugiere canciones mientras
+escribes, y `/remove` y `/move` sugieren las canciones de la cola. Los comandos con barra se
+registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS=false`).
+`!help` tiene botones para ir por categorías.
 
 | Comando | Qué hace |
 |---|---|
@@ -109,6 +113,8 @@ Si nadie añade canciones en 3 minutos, el bot sale del canal.
 ```
 src/
 ├── index.js       ← arranque, router de comandos y peticiones del launcher
+├── registry.js    ← lista única de comandos (prefijo y barra)
+├── slash.js       ← comandos con barra: registro, ejecución y autocompletado
 ├── config.js      ← configuración central (lee .env, con valores por defecto)
 ├── logger.js      ← logs con niveles y copia diaria en logs/
 ├── store.js       ← ajustes por servidor en data/guilds.json
