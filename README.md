@@ -28,6 +28,22 @@ En el Developer Portal activa el intent privilegiado **Message Content**.
 
 Todas las opciones (prefijo, logs, yt-dlp, API) están comentadas en `.env.example`.
 
+## Docker
+
+La imagen trae Node 22, ffmpeg y un yt-dlp actual, y corre sin root (usuario `node`).
+
+```bash
+docker build -t ayame .
+mkdir -p data && sudo chown 1000:1000 data   # en Linux: la carpeta tiene que ser del usuario node
+docker run -d --name ayame --restart unless-stopped --env-file .env -v ./data:/app/data ayame
+```
+
+- `data/` guarda los ajustes, las playlists y la cola: móntala para no perderlos al recrear el contenedor.
+- La API del launcher solo escucha en `127.0.0.1`, que dentro del contenedor no es accesible desde
+  fuera, así que en Docker lo normal es `API_ENABLED=false` (la imagen ya lo trae así).
+- Los logs salen por `docker logs ayame`; si no quieres además la copia en archivo, pon `LOG_TO_FILE=false`.
+- yt-dlp se actualiza solo al arrancar y cada 24 h; reconstruir la imagen también trae la última versión.
+
 ## Tests
 
 ```bash
@@ -150,9 +166,10 @@ src/
 ├── permissions.js ← rol DJ y votos para saltar
 ├── timeutil.js    ← tiempos para !seek y la barra de progreso
 ├── commands.js    ← comandos de música y botones
-├── MusicQueue.js  ← cola y reproductor por servidor (yt-dlp → ffmpeg → Discord)
+├── MusicQueue.js  ← cola y reproductor por servidor (URL directa o yt-dlp → ffmpeg → Discord)
 ├── resolver.js    ← búsqueda y playlists con yt-dlp
 ├── ytdlp.js       ← localiza el ejecutable de yt-dlp
+├── streamUrl.js   ← URL directa del audio (caché con caducidad) y motivos de fallo
 ├── games.js       ← !freegames y !deals
 ├── ui.js          ← embeds y botones
 └── personality.js ← textos y estados de Ayame

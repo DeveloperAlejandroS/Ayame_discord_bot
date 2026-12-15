@@ -1,0 +1,12 @@
+node_modules
+data
+logs
+.env
+.ayame-api.json
+.git
+.github
+.play-trigger
+yt-dlp
+yt-dlp.exe
+Dockerfile
+.dockerignore
