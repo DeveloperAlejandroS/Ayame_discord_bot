@@ -41,3 +41,8 @@ test('la configuración es inmutable', () => {
   const c = loadConfig({});
   assert.throws(() => { 'use strict'; c.prefix = '?'; });
 });
+
+test('audio: URL directa activada salvo AUDIO_DIRECT_URL=false', () => {
+  assert.equal(loadConfig({}).audio.directUrl, true);
+  assert.equal(loadConfig({ AUDIO_DIRECT_URL: 'false' }).audio.directUrl, false);
+});

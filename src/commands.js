@@ -4,7 +4,7 @@ const { EmbedBuilder, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle
 const { VoiceConnectionStatus }               = require('@discordjs/voice');
 const MusicQueue                              = require('./MusicQueue');
 const {
-  resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, cleanRadioUrl,
+  resolveTrack, resolvePlaylistLazy, isPlaylistUrl, isRadioUrl, cleanRadioUrl, YT_URL_REGEX,
   extractShuffleFlag, shuffle: shuffleArray,
 } = require('./resolver');
 const { reply, COLORS }                       = require('./personality');
@@ -276,6 +276,7 @@ async function play(message, args) {
     const cleanUrl = cleanRadioUrl(query);
 
     const msg = await message.reply({ embeds: [infoEmbed('🔍 Searching~!', 'Looking up the video... 🌸')] });
+    MusicQueue.prefetchStreamUrl(cleanUrl); // en paralelo con resolveTrack: arranca antes
     try {
       const track = await resolveTrack(cleanUrl);
       track.requester = message.author.username;
@@ -327,6 +328,7 @@ async function play(message, args) {
 
   // ── Single track ─────────────────────────────────────────────────────────────
   const msg = await message.reply({ embeds: [infoEmbed('🔍 Searching~!', `Looking for \`${query}\`... 🌸`)] });
+  if (YT_URL_REGEX.test(query)) MusicQueue.prefetchStreamUrl(query); // en paralelo con resolveTrack
   try {
     const track = await resolveTrack(query);
     track.requester = message.author.username;

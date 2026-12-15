@@ -10,31 +10,51 @@ const {
   StreamType,
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
+const { PassThrough } = require('stream');
 const { EventEmitter } = require('events');
 const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 const { config } = require('./config');
 const bus = require('./bus');
 const { getFilter } = require('./filters');
 const { resolveRelated } = require('./resolver');
+const { StreamUrlCache, isPermanentError, failureReason } = require('./streamUrl');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const EPIPE_SUPPRESS = err => { if (err.code !== 'EPIPE') console.error('[pipe]', err.message); };
+const EPIPE_SUPPRESS = err => { if (err.code !== 'EPIPE') console.debug('[pipe]', err.message); };
 
 function silentKill(proc, kill = p => p.kill('SIGKILL')) {
   if (!proc || proc.killed) return;
   try { proc.stdout?.destroy(); proc.stdin?.destroy(); kill(proc); } catch {}
 }
 
+/** Cabeceras HTTP en el formato de la opción -headers de ffmpeg. */
+function headerLines(headers = {}) {
+  return Object.entries(headers)
+    .filter(([k, v]) => typeof v === 'string' && !/[\r\n]/.test(k + v))
+    .map(([k, v]) => `${k}: ${v}\r\n`)
+    .join('');
+}
+
 /**
  * Argumentos de ffmpeg. Sale PCM crudo: el volumen se aplica después, al
  * vuelo, sin reabrir la canción.
- * @param {{ seekSec?: number, filter?: string|null }} opts
+ *
+ * Sin `input` lee de la tubería (yt-dlp → ffmpeg). Con `input` = { url, headers }
+ * abre la URL directa: el -ss va antes de -i, así que salta pidiendo solo el
+ * trozo necesario, y -reconnect recupera los cortes de conexión.
+ * @param {{ seekSec?: number, filter?: string|null,
+ *           input?: { url: string, headers?: Record<string, string> }|null }} opts
  */
-function ffmpegArgs({ seekSec = 0, filter = null } = {}) {
+function ffmpegArgs({ seekSec = 0, filter = null, input = null } = {}) {
   const args = [];
-  if (seekSec > 0) args.push('-ss', String(seekSec)); // con entrada por tubería, ffmpeg descarta hasta ahí
-  args.push('-i', 'pipe:0', '-vn');
+  if (input?.url) {
+    args.push('-nostdin', '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '5');
+    const h = headerLines(input.headers);
+    if (h) args.push('-headers', h);
+  }
+  if (seekSec > 0) args.push('-ss', String(seekSec)); // con tubería, ffmpeg descarta hasta ahí
+  args.push('-i', input?.url ? input.url : 'pipe:0', '-vn');
   const f = getFilter(filter);
   if (f) args.push('-af', f.af);
   args.push(
@@ -69,43 +89,139 @@ function waitForAudio(resource, timeoutMs = 30_000) {
   });
 }
 
-function createYtdlpStream(url, opts = {}) {
+const DIRECT_OPEN_TIMEOUT_MS = 15_000; // si ffmpeg no da audio en este tiempo, se usa yt-dlp
+
+// URLs directas compartidas por todos los servidores.
+const streamUrls = new StreamUrlCache();
+
+/** ffmpeg leyendo la URL directa del audio, sin yt-dlp de por medio. */
+function spawnDirect(input, opts, note) {
+  const ffmpeg = spawn('ffmpeg', ffmpegArgs({ ...opts, input }), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  ffmpeg.stdout.on('error', EPIPE_SUPPRESS);
+  ffmpeg.on('error', err => note('ffmpeg', err.code === 'ENOENT' ? 'ffmpeg no está instalado' : err.message));
+  ffmpeg.stderr.on('data', d => note('ffmpeg', d));
+  return { stream: ffmpeg.stdout, proc: ffmpeg, openTimeoutMs: DIRECT_OPEN_TIMEOUT_MS, kill: () => silentKill(ffmpeg) };
+}
+
+/** Método clásico: yt-dlp descarga y le pasa el audio a ffmpeg por una tubería. */
+function spawnPipe(url, opts, note) {
   const ytdlp = spawn(YTDLP, [...YTDLP_BASE_ARGS, '-f', 'bestaudio', '--no-playlist', '--quiet', '-o', '-', '--', url], { windowsHide: true });
   const ffmpeg = spawn('ffmpeg', ffmpegArgs(opts), { windowsHide: true });
-  let killed = false; // al saltar o parar, los errores de tubería rota son normales
 
   ytdlp.stdout.on('error', EPIPE_SUPPRESS);
   ffmpeg.stdin.on('error', EPIPE_SUPPRESS);
   ffmpeg.stdout.on('error', EPIPE_SUPPRESS);
-  ffmpeg.on('error', err => {
-    console.error('[ffmpeg]', err.code === 'ENOENT' ? 'ffmpeg no está instalado' : err.message);
-  });
+  ffmpeg.on('error', err => note('ffmpeg', err.code === 'ENOENT' ? 'ffmpeg no está instalado' : err.message));
 
   ytdlp.stdout.pipe(ffmpeg.stdin);
 
-  // Collect stderr to detect age-restriction or unavailability
-  let ytdlpErr = '';
   ytdlp.on('error', err => {
-    ytdlpErr += err.code === 'ENOENT' ? 'yt-dlp not found' : err.message;
-    console.error('[yt-dlp]', err.code === 'ENOENT' ? 'yt-dlp no está instalado' : err.message);
+    note('yt-dlp', err.code === 'ENOENT' ? 'yt-dlp not found' : err.message);
     try { ffmpeg.stdin.end(); } catch {}
   });
-  ytdlp.stderr.on('data', d => {
-    if (killed) return;
-    const m = d.toString().trim();
-    if (m) { ytdlpErr += m; console.error('[yt-dlp]', m); }
-  });
-  ffmpeg.stderr.on('data', d => { if (killed) return; const m = d.toString().trim(); if (m) console.error('[ffmpeg]', m); });
-
+  ytdlp.stderr.on('data', d => note('yt-dlp', d));
+  ffmpeg.stderr.on('data', d => note('ffmpeg', d));
   ytdlp.on('close', code => {
-    if (!killed && code !== 0 && code !== null) console.error('[yt-dlp] exit', code);
+    if (code !== 0 && code !== null) console.debug('[yt-dlp] exit', code);
     try { ffmpeg.stdin.end(); } catch {}
+  });
+
+  return { stream: ffmpeg.stdout, proc: ffmpeg, kill: () => { silentKill(ytdlp, killYtdlp); silentKill(ffmpeg); } };
+}
+
+/**
+ * Stream PCM de una pista. Primero intenta que ffmpeg abra la URL directa (de la
+ * caché o pidiéndola a yt-dlp); si no hay URL o ffmpeg no consigue audio, prueba
+ * una vez con el método clásico yt-dlp → ffmpeg. El stream se devuelve al
+ * momento y el audio llega cuando esté listo (el reproductor espera en Buffering).
+ *
+ * Los mensajes de yt-dlp/ffmpeg van al nivel debug; si la pista no se puede
+ * reproducir, getError() devuelve los detalles para resumirlos en una línea.
+ */
+function createTrackStream(url, opts = {}, { cache = streamUrls, direct = config.audio.directUrl } = {}) {
+  const out = new PassThrough();
+  out.on('error', () => {});
+  let killed  = false;
+  let attempt = null;
+  let raw     = '';   // stderr de yt-dlp/ffmpeg (para el motivo del fallo)
+  let fatal   = '';   // solo si no salió nada de audio
+
+  const note = (tag, text) => {
+    if (killed) return; // al saltar o parar, los errores de tubería rota son normales
+    const m = String(text ?? '').trim();
+    if (!m) return;
+    raw = `${raw}\n${m}`.slice(-4000);
+    console.debug(`[${tag}]`, m);
+  };
+
+  /** Pasa el audio de un intento a `out`. Resuelve true si llegó a dar audio. */
+  const run = a => new Promise(resolve => {
+    attempt = a;
+    let got = false;
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (!got) a.stream.unpipe(out);
+      resolve(got);
+    };
+    if (a.openTimeoutMs) {
+      timer = setTimeout(() => {
+        if (got) return;
+        note('ffmpeg', `sin audio tras ${a.openTimeoutMs / 1000} s`);
+        a.kill();
+        finish();
+      }, a.openTimeoutMs);
+    }
+    a.stream.once('data', () => { got = true; clearTimeout(timer); });
+    a.stream.pipe(out, { end: false });
+    a.proc.once('error', finish);
+    a.proc.once('close', finish);
+  });
+
+  const end = () => { if (!killed) out.end(); };
+
+  (async () => {
+    let input = null;
+    let permanent = false;
+    if (direct && cache) {
+      const t0 = Date.now();
+      try {
+        input = await cache.resolve(url);
+        console.debug(`[Stream] URL directa lista en ${Date.now() - t0} ms`);
+      } catch (err) {
+        note('yt-dlp', err.message);
+        permanent = isPermanentError(err.message);
+      }
+    }
+    if (killed) return;
+    if (input) {
+      if (await run(spawnDirect(input, opts, note)) || killed) return end();
+      cache.invalidate(url);
+      console.debug('[Stream] ffmpeg no pudo abrir la URL directa; pruebo con yt-dlp → ffmpeg');
+    }
+    // Un vídeo privado o eliminado tampoco va a sonar por la tubería.
+    if (!permanent) {
+      if (await run(spawnPipe(url, opts, note)) || killed) return end();
+    }
+    fatal = raw.trim() || 'sin audio';
+    end();
+  })().catch(err => {
+    note('stream', err.message);
+    fatal = raw.trim() || err.message;
+    end();
   });
 
   return {
-    stream: ffmpeg.stdout,
-    kill: () => { killed = true; silentKill(ytdlp, killYtdlp); silentKill(ffmpeg); },
-    getYtdlpError: () => ytdlpErr,
+    stream: out,
+    kill: () => {
+      killed = true;
+      attempt?.kill();
+      out.destroy();
+    },
+    getError: () => fatal,
   };
 }
 
@@ -116,8 +232,8 @@ function friendlyError(rawErr) {
     return 'Mou~! That video is age-restricted and I can\'t play it~ 🥺 Skipping!';
   if (rawErr.includes('Private video'))
     return 'Kyaa~! That video is private, I can\'t access it~ 🔒 Skipping!';
-  if (rawErr.includes('Video unavailable'))
-    return 'Mou~! That video is unavailable in this region~ 🌍 Skipping!';
+  if (/video (is )?unavailable/i.test(rawErr))
+    return 'Mou~! That video is unavailable~ 🌍 Skipping!';
   if (rawErr.includes('This live event will begin'))
     return 'Uwaa~! That\'s a future live stream, it hasn\'t started yet~ ⏰ Skipping!';
   if (rawErr.includes('yt-dlp not found'))
@@ -145,7 +261,8 @@ class MusicQueue extends EventEmitter {
     this.current        = null;
     this.looping        = false;
     this._killStream    = null;
-    this._getError      = null; // getter del stderr de yt-dlp
+    this._getError      = null; // detalles del fallo del stream actual ('' si va bien)
+    this._failureLogged = false; // la línea "[Music] No se pudo reproducir" ya salió
     this._resource      = null;
     this._idleTimer     = null;
     this._skipRequested = false;
@@ -163,12 +280,16 @@ class MusicQueue extends EventEmitter {
     this._startAtSec    = 0;    // la siguiente pista empieza aquí (cola recuperada)
 
     this.player.on(AudioPlayerStatus.Idle,    () => this._onIdle());
-    this.player.on(AudioPlayerStatus.Playing, () => this._clearIdleTimer());
+    this.player.on(AudioPlayerStatus.Playing, () => {
+      this._clearIdleTimer();
+      this._prefetchNext(); // ya suena: se prepara la URL de la siguiente
+    });
     // Tras un 'error' el reproductor pasa solo a Idle, y _onIdle avanza la cola.
     // Por eso aquí NO se llama a _playNext (antes se saltaban dos canciones).
     this.player.on('error', err => {
       const raw = this._getError?.() || err.message;
-      console.error('[Player Error]', err.message);
+      console.debug('[Player Error]', err.message);
+      this._logFailure(raw);
       this._errorReported = true;
       this._send(friendlyError(raw));
     });
@@ -271,12 +392,11 @@ class MusicQueue extends EventEmitter {
 
     // Detecta pistas que terminan casi al instante (yt-dlp/ffmpeg fallaron).
     const played = (this._resource?.playbackDuration ?? 0) + this._offsetMs;
-    if (this.current && played < MIN_PLAY_MS && !this._skipRequested) {
+    const raw = this._getError?.() || '';
+    if (this.current && (played < MIN_PLAY_MS || raw) && !this._skipRequested) {
       this._failStreak++;
-      if (!this._errorReported) {
-        const raw = this._getError?.();
-        if (raw) this._send(friendlyError(raw));
-      }
+      this._logFailure(raw);
+      if (!this._errorReported && raw) this._send(friendlyError(raw));
     } else {
       this._failStreak = 0;
     }
@@ -379,6 +499,7 @@ class MusicQueue extends EventEmitter {
     if (this.looping && this.current && !this._skipRequested) this.tracks.unshift(this.current);
     this._skipRequested = false;
     this._errorReported = false;
+    this._failureLogged = false;
 
     if (this.tracks.length === 0) {
       this.current = null;
@@ -396,9 +517,9 @@ class MusicQueue extends EventEmitter {
       this._offsetMs = startAt * 1000;
       this.skipVotes.clear();
       this.history = [...this.history.filter(u => u !== this.current.url), this.current.url].slice(-50);
-      const { stream, kill, getYtdlpError } = createYtdlpStream(this.current.url, { seekSec: startAt, filter: this.filter });
+      const { stream, kill, getError } = createTrackStream(this.current.url, { seekSec: startAt, filter: this.filter });
       this._killStream = kill;
-      this._getError   = getYtdlpError;
+      this._getError   = getError;
       this._resource   = makeResource(stream, this.volume);
       this.player.play(this._resource);
       this._reportTrack();
@@ -410,6 +531,21 @@ class MusicQueue extends EventEmitter {
       if (this._failStreak >= MAX_FAIL_STREAK) { this.stop(); return; }
       this._playNext();
     }
+  }
+
+  /** Una sola línea en el log cuando una pista no se puede reproducir. */
+  _logFailure(raw) {
+    if (this._failureLogged || !this.current) return;
+    this._failureLogged = true;
+    console.error(`[Music] No se pudo reproducir "${this.current.title}": ${failureReason(raw)}`);
+  }
+
+  /** Prepara en segundo plano la URL directa de la siguiente pista. */
+  _prefetchNext() {
+    if (this._destroyed || !config.audio.directUrl) return;
+    if (!this.isPlaying() && !this.isPaused()) return; // la actual aún está arrancando
+    const next = this.tracks[0] ?? (this.looping ? this.current : null);
+    if (next?.url) streamUrls.prefetch(next.url);
   }
 
   /** Segundos reproducidos de la pista actual. */
@@ -431,8 +567,8 @@ class MusicQueue extends EventEmitter {
     const seq = ++this._restartSeq;
     const track = this.current;
     const seekSec = Math.max(0, Math.floor(seconds));
-    const { stream, kill, getYtdlpError } = createYtdlpStream(track.url, { seekSec, filter: this.filter });
-    const next = { resource: makeResource(stream, this.volume), kill, getYtdlpError, offsetMs: seekSec * 1000 };
+    const { stream, kill, getError } = createTrackStream(track.url, { seekSec, filter: this.filter });
+    const next = { resource: makeResource(stream, this.volume), kill, getError, offsetMs: seekSec * 1000 };
     console.log(`[Queue] Preparando ${seekSec}s: ${track.title}`);
 
     waitForAudio(next.resource).then(ready => {
@@ -440,7 +576,7 @@ class MusicQueue extends EventEmitter {
       if (!ready || stale) {
         next.kill();
         if (!ready && !stale) {
-          console.error('[Queue] El nuevo punto no arrancó:', getYtdlpError() || 'sin datos');
+          console.error(`[Queue] El nuevo punto no arrancó: ${failureReason(getError())}`);
           this._send('Gomen~! I couldn\'t jump there, the song keeps playing from where it was~ 🥺');
         }
         return;
@@ -458,10 +594,11 @@ class MusicQueue extends EventEmitter {
   _switchTo(next) {
     const oldKill = this._killStream;
     this._killStream    = next.kill;
-    this._getError      = next.getYtdlpError;
+    this._getError      = next.getError;
     this._offsetMs      = next.offsetMs;
     this._resource      = next.resource;
     this._errorReported = false;
+    this._failureLogged = false;
     this.player.play(next.resource);
     oldKill?.();
     console.log(`[Queue] Reinicio en ${next.offsetMs / 1000}s: ${this.current?.title}`);
@@ -517,6 +654,7 @@ class MusicQueue extends EventEmitter {
   }
 
   _reportQueue() {
+    this._prefetchNext(); // la siguiente pista pudo cambiar
     const tracks = this.tracks.slice(0, REPORT_QUEUE_SIZE)
       .map(({ title, url, duration, thumbnail, requester }) => ({ title, url, duration, thumbnail, requester }));
     console.log(`[AYAME:QUEUE] ${JSON.stringify({ total: this.tracks.length, tracks })}`);
@@ -577,3 +715,8 @@ class MusicQueue extends EventEmitter {
 
 module.exports = MusicQueue;
 module.exports.ffmpegArgs = ffmpegArgs;
+module.exports.headerLines = headerLines;
+module.exports.createTrackStream = createTrackStream;
+module.exports.friendlyError = friendlyError;
+/** Empieza a buscar la URL directa de una pista antes de encolarla. */
+module.exports.prefetchStreamUrl = url => { if (config.audio.directUrl && url) streamUrls.prefetch(url); };

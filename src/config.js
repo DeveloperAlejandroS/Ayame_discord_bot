@@ -50,6 +50,11 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       updateEveryHours: int(env.YTDLP_UPDATE_HOURS, 24, { min: 1, max: 24 * 30 }),
     }),
 
+    audio: Object.freeze({
+      // ffmpeg lee la URL directa del audio (más rápido); false = siempre yt-dlp → ffmpeg
+      directUrl: bool(env.AUDIO_DIRECT_URL, true),
+    }),
+
     api: Object.freeze({
       enabled:  bool(env.API_ENABLED, true),
       host:     '127.0.0.1', // solo local: nunca se expone a la red
