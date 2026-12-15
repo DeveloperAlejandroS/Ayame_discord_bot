@@ -94,3 +94,11 @@ test('embeds válidos', () => {
   assert.ok(freeGamesEmbed([epicGame('a')]).toJSON().description.includes('<t:'));
   assert.ok(dealsEmbed([deal(1, 90)], 75).toJSON().description.includes('−90%'));
 });
+
+test('start programa la primera revisión y stop la cancela', () => {
+  const alerts = new Alerts({ client: { guilds: { cache: new Map() } }, settings: { get: () => ({}) }, dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'ayame-al-')), now: () => 1000 });
+  alerts.start(3);
+  assert.equal(alerts.nextRunAt, 61_000);
+  alerts.stop();
+  assert.equal(alerts.nextRunAt, null);
+});

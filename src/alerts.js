@@ -157,15 +157,17 @@ class Alerts {
   /** Primera revisión al minuto de arrancar y luego cada `everyHours`. */
   start(everyHours = 3) {
     this.stop();
-    const tick = () => this.run().finally(() => {
-      this._timer = setTimeout(tick, everyHours * 3600 * 1000);
+    const schedule = ms => {
+      this.nextRunAt = this.now() + ms;
+      this._timer = setTimeout(tick, ms);
       this._timer.unref?.();
-    });
-    this._timer = setTimeout(tick, 60_000);
-    this._timer.unref?.();
+    };
+    const tick = () => this.run().then(r => { this.lastRunAt = this.now(); this.lastResults = r; })
+      .finally(() => schedule(everyHours * 3600 * 1000));
+    schedule(60_000);
   }
 
-  stop() { clearTimeout(this._timer); this._timer = null; }
+  stop() { clearTimeout(this._timer); this._timer = null; this.nextRunAt = null; }
 }
 
 let instance = null;

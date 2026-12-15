@@ -134,6 +134,21 @@ function createApi({ host = '127.0.0.1', port = 0, token, bus, adapter, logger }
           return send(res, result?.ok === false ? 409 : 200, result ?? { ok: true });
         }
 
+        case 'GET /guilds': return send(res, 200, await adapter.guilds());
+
+        case 'POST /settings': {
+          const body = await readJson(req);
+          if (typeof body.guildId !== 'string' || !/^\d{5,25}$/.test(body.guildId)) throw new HttpError(400, 'falta "guildId"');
+          const result = await adapter.updateSettings(body.guildId, body.settings ?? {});
+          return send(res, result?.ok === false ? 409 : 200, result ?? { ok: true });
+        }
+
+        case 'POST /alerts/run': {
+          const body = await readJson(req);
+          const result = await adapter.runAlerts(typeof body.guildId === 'string' ? body.guildId : undefined);
+          return send(res, result?.ok === false ? 409 : 200, result ?? { ok: true });
+        }
+
         case 'GET /events': {
           res.writeHead(200, {
             'Content-Type':  'text/event-stream; charset=utf-8',
