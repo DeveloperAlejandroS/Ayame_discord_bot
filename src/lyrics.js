@@ -3,7 +3,8 @@
 // Letras con LRCLIB (https://lrclib.net): gratis y sin clave.
 
 const API = 'https://lrclib.net/api/search';
-const USER_AGENT = 'Ayame-Discord-Bot (https://github.com/DeveloperAlejandroS/Ayame_discord_bot)';
+const { version } = require('../package.json');
+const USER_AGENT = `AyameDiscordBot/${version} (+https://github.com/DeveloperAlejandroS/Ayame_discord_bot)`;
 
 /**
  * Limpia un título de YouTube para buscar la letra:

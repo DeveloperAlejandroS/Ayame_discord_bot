@@ -2,10 +2,15 @@
 
 const { EmbedBuilder } = require('discord.js');
 const { safeThumb, linkText } = require('./ui');
+const { version: VERSION } = require('../package.json');
 
 const FETCH_TIMEOUT_MS = 10_000;
 const fetchJson = async (url, label) => {
-  const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  const res = await fetch(url, {
+    // CheapShark rechaza (400) las peticiones sin un User-Agent propio.
+    headers: { 'User-Agent': `AyameDiscordBot/${VERSION} (+https://github.com/DeveloperAlejandroS/Ayame_discord_bot)` },
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  });
   if (!res.ok) throw new Error(`${label} API error: ${res.status}`);
   return res.json();
 };
