@@ -180,7 +180,7 @@ class MusicQueue extends EventEmitter {
 
   /** Resumen serializable para el launcher (API /status). */
   snapshot() {
-    const pick = t => t && (({ title, url, duration, thumbnail, requester }) => ({ title, url, duration, thumbnail, requester }))(t);
+    const pick = t => t && (({ title, url, duration, durationSec, thumbnail, requester }) => ({ title, url, duration, durationSec, thumbnail, requester }))(t);
     return {
       guildId:        this.guildId,
       voiceChannelId: this.voiceChannelId,

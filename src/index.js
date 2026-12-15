@@ -305,7 +305,7 @@ const apiAdapter = {
     const num = v => (Number.isFinite(Number(v)) ? Math.floor(Number(v)) : null);
     switch (action) {
       case 'skip':   q.skip();   break;
-      case 'stop':   q.stop();   break;
+      case 'stop':   q.stop(); queueStore.remove(q.guildId); break; // parar a propósito = no recuperar
       case 'pause':  q.pause();  break;
       case 'resume': q.resume(); break;
       case 'replay': q.restartAt(0); break;
