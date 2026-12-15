@@ -50,6 +50,7 @@ function asMessage(interaction) {
   const firstHandle = {
     edit:   p => interaction.editReply(p),
     delete: () => interaction.deleteReply(),
+    fetch:  () => interaction.fetchReply(),
   };
 
   async function reply(payload) {

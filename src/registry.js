@@ -8,6 +8,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType, Channe
 const c = require('./commands');
 const { handleFreeGames, handleDeals } = require('./games');
 const { FILTERS } = require('./filters');
+const social = require('./socialCommands');
 
 const str  = (i, n) => i.options.getString(n) ?? undefined;
 const int  = (i, n) => i.options.getInteger(n) ?? undefined;
@@ -157,6 +158,58 @@ const COMMAND_DEFS = [
         : sub === 'remove' ? [String(i.options.getInteger('position'))] : [];
       return [sub, ...name.split(/\s+/).filter(Boolean), ...extra];
     },
+  },
+  {
+    name: 'meetup', aliases: ['quedada', 'event'], run: social.quedada,
+    description: 'Plan a game session: everyone answers going / late / can\'t',
+    options: b => b
+      .addStringOption(o => o.setName('when').setDescription('21:00, 9pm, 2h, tomorrow 20:30').setRequired(true).setMaxLength(30))
+      .addStringOption(o => o.setName('game').setDescription('What are we playing?').setMaxLength(100)),
+    toArgs: i => [...str(i, 'when').split(/\s+/), ...(str(i, 'game') ?? '').split(/\s+/).filter(Boolean)],
+  },
+  {
+    name: 'remind', aliases: ['reminder', 'recuerdame'], run: social.remind,
+    description: 'Remind you of something later',
+    options: b => b
+      .addSubcommand(sc => sc.setName('me').setDescription('New reminder')
+        .addStringOption(o => o.setName('when').setDescription('2h, 30m, 21:30, tomorrow 9:00').setRequired(true).setMaxLength(30))
+        .addStringOption(o => o.setName('what').setDescription('What to remind you').setRequired(true).setMaxLength(500)))
+      .addSubcommand(sc => sc.setName('list').setDescription('Your reminders'))
+      .addSubcommand(sc => sc.setName('delete').setDescription('Delete a reminder')
+        .addIntegerOption(o => o.setName('number').setDescription('From /remind list').setRequired(true).setMinValue(1))),
+    toArgs: i => {
+      const sub = i.options.getSubcommand();
+      if (sub === 'list') return ['list'];
+      if (sub === 'delete') return ['delete', String(i.options.getInteger('number'))];
+      return [...str(i, 'when').split(/\s+/), ...str(i, 'what').split(/\s+/)];
+    },
+  },
+  {
+    name: 'birthday', aliases: ['bday', 'cumple'], run: social.birthday,
+    description: 'Birthdays: Ayame congratulates you on the day',
+    options: b => b
+      .addSubcommand(sc => sc.setName('list').setDescription('Upcoming birthdays'))
+      .addSubcommand(sc => sc.setName('set').setDescription('Save your birthday')
+        .addStringOption(o => o.setName('date').setDescription('Day/month, like 25/12').setRequired(true).setMaxLength(10)))
+      .addSubcommand(sc => sc.setName('remove').setDescription('Forget your birthday'))
+      .addSubcommand(sc => sc.setName('channel').setDescription('Channel for the wishes (admins)')
+        .addChannelOption(o => o.setName('channel').setDescription('Text channel').setRequired(true)
+          .addChannelTypes(ChannelType.GuildText))),
+    toArgs: i => {
+      const sub = i.options.getSubcommand();
+      if (sub === 'set') return ['set', str(i, 'date')];
+      if (sub === 'channel') return ['channel', i.options.getChannel('channel').id];
+      return [sub];
+    },
+  },
+  {
+    name: 'poll', aliases: ['encuesta'], run: social.poll,
+    description: 'Quick poll with Discord\'s voting',
+    options: b => b
+      .addStringOption(o => o.setName('question').setDescription('The question').setRequired(true).setMaxLength(300))
+      .addStringOption(o => o.setName('options').setDescription('Options separated by | (2 to 10)').setRequired(true).setMaxLength(600))
+      .addIntegerOption(o => o.setName('hours').setDescription('How long it stays open (default 24)').setMinValue(1).setMaxValue(768)),
+    toArgs: i => [str(i, 'question'), '|', str(i, 'options'), ...(int(i, 'hours') ? [`${int(i, 'hours')}h`] : [])],
   },
   { name: 'help', run: c.help, description: 'Everything Ayame can do' },
   { name: 'freegames', run: handleFreeGames, description: 'Free games on Epic and more' },

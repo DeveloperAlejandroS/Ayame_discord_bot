@@ -715,7 +715,7 @@ function stay247(message, args) {
   if (arg && !['on', 'off'].includes(arg)) {
     return message.reply({ embeds: [errorEmbed('Usage', `\`${settings.prefix}247 on\` or \`${settings.prefix}247 off\``)] });
   }
-  if (arg && !isDJ(message.member, message.guild, settings)) {
+  if (arg && !isDJ(message.member, settings)) {
     return message.reply({ embeds: [errorEmbed('DJ Only', 'Only DJs can change 24/7 mode~! 🎀')] });
   }
   const enabled = arg ? arg === 'on' : !settings.stay247;

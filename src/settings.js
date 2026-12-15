@@ -20,6 +20,7 @@ const DEFAULTS = Object.freeze({
   alertFreeGames:  true,   // juegos gratis de Epic
   alertDeals:      false,  // ofertas de CheapShark
   dealsMinDiscount: 75,    // % mínimo de descuento para avisar
+  birthdayChannelId: null, // canal de felicitaciones (null = el de avisos)
 });
 
 const guildSettings = new GuildSettings(config.dataDir, DEFAULTS);

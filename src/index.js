@@ -42,6 +42,8 @@ const { startApi, HttpError } = require('./api');
 const bus                  = require('./bus');
 const { FILTERS, getFilter } = require('./filters');
 const { Alerts, setAlerts, getAlerts } = require('./alerts');
+const { Social, setSocial, getSocial } = require('./social');
+const { handleEventButton, socialHandlers } = require('./socialCommands');
 const { YTDLP }            = require('./ytdlp');
 const { getVersion, startAutoUpdate, updateYtdlp, isUpdating } = require('./ytdlpUpdater');
 const { getFfmpegVersion } = require('./ffmpeg');
@@ -95,6 +97,10 @@ client.once(Events.ClientReady, async () => {
   const alerts = new Alerts({ client, settings: guildSettings, dataDir: config.dataDir });
   setAlerts(alerts);
   alerts.start(config.alertsEveryHours);
+
+  const social = new Social({ dataDir: config.dataDir, handlers: socialHandlers(client) });
+  setSocial(social);
+  social.start();
 });
 
 // ── Cola guardada ─────────────────────────────────────────────────────────────
@@ -191,6 +197,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isButton()) {
       if (interaction.customId.startsWith('player_')) return await handleButton(interaction);
       if (interaction.customId.startsWith('help_'))   return await handleHelpButton(interaction);
+    }
+    if (interaction.isButton() && interaction.customId.startsWith('event_')) {
+      return await handleEventButton(interaction);
     }
     if (interaction.isStringSelectMenu() && interaction.customId.startsWith('search_')) {
       return await handleSearchSelect(interaction);
@@ -501,6 +510,7 @@ function shutdown(signal) {
   try { guildSettings.flush(); } catch (err) { console.error('[Store]', err.message); }
   try { playlists.flush(); } catch (err) { console.error('[Playlists]', err.message); }
   try { history.flush(); } catch (err) { console.error('[History]', err.message); }
+  try { getSocial()?.stop(); getSocial()?.flush(); } catch (err) { console.error('[Social]', err.message); }
   try { if (api) fs.rmSync(config.api.infoFile, { force: true }); } catch {}
   Promise.allSettled([api?.close(), client.destroy()])
     .finally(() => exitWithLogs(0));
