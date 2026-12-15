@@ -865,7 +865,9 @@ async function playlist(message, args) {
 
 function alertsStatus(cfg) {
   const p = cfg.prefix;
-  const where = cfg.alertsChannelId ? `<#${cfg.alertsChannelId}>` : '*off*';
+  const where = !cfg.alertsChannelId ? '*off*'
+    : cfg.alertsEnabled === false ? `<#${cfg.alertsChannelId}> (*paused from the launcher*)`
+    : `<#${cfg.alertsChannelId}>`;
   return [
     `📢 Channel: ${where}`,
     `🎁 Free Epic games: **${cfg.alertFreeGames ? 'ON' : 'OFF'}**`,
@@ -895,7 +897,7 @@ async function alerts(message, args) {
       if (!ch?.isTextBased?.() || !ch.permissionsFor(message.guild.members.me)?.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) {
         return message.reply({ embeds: [errorEmbed('Can\'t Post There', 'Pick a text channel where I can send messages and embeds~ 📢')] });
       }
-      return saved({ alertsChannelId: ch.id });
+      return saved({ alertsChannelId: ch.id, alertsEnabled: true });
     }
     case 'off':
       return saved({ alertsChannelId: null });

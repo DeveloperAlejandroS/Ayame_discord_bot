@@ -54,13 +54,21 @@ function lastLine(text) {
   return text.trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
 }
 
-async function updateYtdlp(bin) {
-  console.log('[yt-dlp] Buscando actualización...');
-  const { code, out } = await run(['-U'], 120_000, bin);
-  const result = parseUpdateOutput(code, out);
-  const log = result.status === 'error' || result.status === 'unsupported' ? console.warn : console.log;
-  log(`[yt-dlp] ${result.status === 'updated' ? 'Actualizado' : result.status === 'current' ? 'Al día' : 'Sin actualizar'}: ${result.message}`);
-  return result;
+let updating = null; // actualización en marcha (nunca dos `yt-dlp -U` a la vez)
+
+/** true si hay una actualización en marcha. */
+function isUpdating() { return updating !== null; }
+
+function updateYtdlp(bin) {
+  updating ??= (async () => {
+    console.log('[yt-dlp] Buscando actualización...');
+    const { code, out } = await run(['-U'], 120_000, bin);
+    const result = parseUpdateOutput(code, out);
+    const log = result.status === 'error' || result.status === 'unsupported' ? console.warn : console.log;
+    log(`[yt-dlp] ${result.status === 'updated' ? 'Actualizado' : result.status === 'current' ? 'Al día' : 'Sin actualizar'}: ${result.message}`);
+    return result;
+  })().finally(() => { updating = null; });
+  return updating;
 }
 
 /**
@@ -79,4 +87,4 @@ function startAutoUpdate({ everyHours = 24, isBusy = () => false } = {}) {
   return () => clearTimeout(timer);
 }
 
-module.exports = { getVersion, updateYtdlp, startAutoUpdate, parseUpdateOutput };
+module.exports = { getVersion, updateYtdlp, isUpdating, startAutoUpdate, parseUpdateOutput };

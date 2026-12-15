@@ -54,7 +54,7 @@ test('host distinto (DNS rebinding) → 403', async (t) => {
 test('health y status', async (t) => {
   const { req } = await start(t);
   assert.deepEqual(await (await req('/health')).json(), { ok: true });
-  assert.deepEqual(await (await req('/status')).json(), { queues: [] });
+  assert.deepEqual((await (await req('/status')).json()).queues, []);
 });
 
 test('play valida y llama al bot', async (t) => {
@@ -124,4 +124,106 @@ test('writeInfoFile guarda puerto y token', async (t) => {
   const info = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(info.port, api.port);
   assert.equal(info.token, 'secreto');
+});
+
+// ── Rutas nuevas para el launcher ────────────────────────────────────────────
+
+/** Promesa que se resuelve desde fuera, para simular tareas largas. */
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+test('status añade los filtros sin tocar el resto', async (t) => {
+  const { req } = await start(t, { status: () => ({ ready: true, queues: [] }) });
+  const body = await (await req('/status')).json();
+  assert.equal(body.ready, true);
+  assert.deepEqual(body.queues, []);
+  assert.ok(Array.isArray(body.filters));
+  assert.ok(body.filters.includes('nightcore'));
+});
+
+test('history: límite por defecto, máximo y validación', async (t) => {
+  const limits = [];
+  const { req, base } = await start(t, { history: n => { limits.push(n); return [{ title: 'a' }]; } });
+  assert.deepEqual(await (await req('/history')).json(), { items: [{ title: 'a' }] });
+  await req('/history?limit=500');
+  await req('/history?limit=5');
+  assert.deepEqual(limits, [30, 100, 5]);
+  assert.equal((await req('/history?limit=abc')).status, 400);
+  assert.equal((await fetch(`${base}/history`)).status, 401);
+});
+
+test('ytdlp/update devuelve el resultado y rechaza dos a la vez', async (t) => {
+  const d = deferred();
+  const { req } = await start(t, { updateYtdlp: () => d.promise });
+  const first = req('/ytdlp/update', { method: 'POST' });
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal((await req('/ytdlp/update', { method: 'POST' })).status, 409);
+  d.resolve({ ok: true, version: '2026.12.12', message: 'al día' });
+  const res = await first;
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, version: '2026.12.12', message: 'al día' });
+  // Terminada la primera, se puede volver a lanzar.
+  assert.equal((await req('/ytdlp/update', { method: 'POST' })).status, 200);
+});
+
+test('alerts y alerts/check (409 si ya hay una revisión)', async (t) => {
+  const d = deferred();
+  const overview = { everyHours: 3, lastCheck: null, nextCheck: null, free: [], deals: [], guilds: [] };
+  const { req } = await start(t, { alerts: () => overview, checkAlerts: () => d.promise });
+  assert.deepEqual(await (await req('/alerts')).json(), overview);
+  const first = req('/alerts/check', { method: 'POST' });
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal((await req('/alerts/check', { method: 'POST' })).status, 409);
+  d.resolve({ ok: true, free: 2, deals: 5 });
+  assert.deepEqual(await (await first).json(), { ok: true, free: 2, deals: 5 });
+});
+
+test('el adaptador puede responder 409 por su cuenta (revisión programada en marcha)', async (t) => {
+  const busy = Object.assign(new Error('ya hay una revisión'), { status: 409 });
+  const { req } = await start(t, { checkAlerts: async () => { throw busy; } });
+  const res = await req('/alerts/check', { method: 'POST' });
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'ya hay una revisión');
+});
+
+test('alerts/config valida el cuerpo antes de llamar al bot', async (t) => {
+  const calls = [];
+  const { req } = await start(t, { alertsConfig: (g, p) => { calls.push([g, p]); return { guildId: g, ...p }; } });
+  const post = body => req('/alerts/config', { method: 'POST', body: JSON.stringify(body) });
+  for (const bad of [
+    {}, [], { guildId: 'abc' }, { guildId: 123456789 }, { guildId: '1234' },
+    { guildId: '123456789', enabled: 'yes' },
+    { guildId: '123456789', channelId: 'general' },
+    { guildId: '123456789', channelId: 42 },
+    { guildId: '123456789', minDiscount: 101 },
+    { guildId: '123456789', minDiscount: -1 },
+    { guildId: '123456789', minDiscount: '50' },
+  ]) {
+    assert.equal((await post(bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 0);
+
+  const res = await post({ guildId: '123456789', enabled: true, channelId: '987654321', minDiscount: 80, extra: 'x' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(calls, [['123456789', { enabled: true, channelId: '987654321', minDiscount: 80 }]]);
+  await post({ guildId: '123456789', channelId: null });
+  assert.deepEqual(calls[1], ['123456789', { channelId: null }]);
+});
+
+test('alerts/config: servidor desconocido → 404 y cuerpo enorme → 413', async (t) => {
+  const { req } = await start(t, { alertsConfig: () => { throw Object.assign(new Error('servidor desconocido'), { status: 404 }); } });
+  const res = await req('/alerts/config', { method: 'POST', body: JSON.stringify({ guildId: '123456789' }) });
+  assert.equal(res.status, 404);
+  const big = await req('/alerts/config', { method: 'POST', body: JSON.stringify({ guildId: '123456789', x: 'a'.repeat(20_000) }) }).catch(() => null);
+  if (big) assert.equal(big.status, 413); // el servidor puede cortar la conexión antes de responder
+});
+
+test('rutas nuevas sin token → 401', async (t) => {
+  const { base } = await start(t);
+  for (const [method, p] of [['POST', '/ytdlp/update'], ['GET', '/history'], ['GET', '/alerts'], ['POST', '/alerts/check'], ['POST', '/alerts/config']]) {
+    assert.equal((await fetch(base + p, { method })).status, 401, p);
+  }
 });
