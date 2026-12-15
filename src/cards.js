@@ -1,9 +1,8 @@
 'use strict';
 
-// Tarjetas "full custom": el bot dibuja el mensaje como una imagen PNG.
-// Estilo: interfaz suave tipo app (paneles blancos redondeados sobre un fondo
-// rosa-rojo claro, pastillas, títulos gordos con borde) y Ayame recortada
-// saliéndose del marco, en los colores oni de Ayame (rojo, blanco, tinta).
+// Tarjetas "full custom": el bot dibuja el mensaje como una imagen PNG con el
+// mismo estilo que el launcher (gris claro, tinta casi negra, rojo oni, letras
+// condensadas grandes, etiquetas en monoespaciada y el arte de Ayame a un lado).
 //
 // Si algo falla (librería, fuentes, imágenes), quien llama usa los embeds de
 // siempre: las tarjetas nunca deben dejar al bot sin mensaje.
@@ -19,26 +18,26 @@ try {
 }
 
 const C = {
-  bgA:    '#FCEFF0', // fondo, arriba
-  bgB:    '#F5D3D7', // fondo, abajo
-  frame:  '#F0B9C0', // panel grande
-  panel:  '#FFFFFF',
-  soft:   '#FDE8EA', // pastillas y cajitas
-  line:   '#F3CBD0',
-  ink:    '#2A1F24',
-  ink2:   '#5B4A51',
-  muted:  '#A08790',
-  acc:    '#DE3E28', // rojo oni
-  acc2:   '#ED3A4F',
-  accD:   '#AD2128',
-  ok:     '#1F9D61',
+  bg:    '#E4E4E6',
+  card:  '#F2F2F4',
+  track: '#D0D0D4',
+  wm:    '#D3D3D7',
+  ink:   '#18181D',
+  ink2:  '#3F3F48',
+  muted: '#6B6B76',
+  acc:   '#DE3E28',
+  accD:  '#AD2128',
+  ok:    '#1F9D61',
 };
 
+// Fuentes del launcher; en Linux/Docker caen a las genéricas.
 const F = {
-  display: '"Bahnschrift", "Arial Rounded MT Bold", "DejaVu Sans", sans-serif',
+  display: '"Bahnschrift", "Arial Narrow", "DejaVu Sans Condensed", sans-serif',
   body:    '"Segoe UI", "Noto Sans", "DejaVu Sans", sans-serif',
+  mono:    '"Consolas", "Cascadia Mono", "DejaVu Sans Mono", monospace',
   jp:      '"Yu Gothic UI", "Yu Gothic", "Noto Sans CJK JP", "Meiryo", sans-serif',
 };
+const CONDENSE = 0.8; // Bahnschrift no trae la variante condensada en canvas: se estrecha a mano
 
 // ── Imágenes (portadas y arte) ────────────────────────────────────────────────
 
@@ -80,75 +79,67 @@ async function loadFirst(srcs) {
   return null;
 }
 
-/**
- * Arte de Ayame: un recorte con fondo transparente, `cutout-<nombre>.png`
- * (el primero de `names` que exista) o, si no, cualquier `cutout-*.png`.
- */
+/** Arte de Ayame de la carpeta de arte: `<nombre>.png|jpg` o, si no, cualquiera. */
 function pickArt(artDir, names) {
   if (!artDir) return null;
   let files;
   try { files = fs.readdirSync(artDir); } catch { return null; }
-  const cutouts = files.filter(f => /^cutout-.*\.png$/i.test(f));
+  const imgs = files.filter(f => /\.(png|jpe?g|webp)$/i.test(f));
   for (const n of names) {
-    const hit = cutouts.find(f => f.toLowerCase() === `cutout-${n}.png`);
+    const hit = imgs.find(f => f.toLowerCase().startsWith(n));
     if (hit) return path.join(artDir, hit);
   }
-  return cutouts.length ? path.join(artDir, cutouts[0]) : null;
+  return imgs.length ? path.join(artDir, imgs[0]) : null;
 }
 
-// ── Dibujo básico ─────────────────────────────────────────────────────────────
+// ── Dibujo ────────────────────────────────────────────────────────────────────
 
-function setFont(ctx, weight, size, family = F.body) {
+function setFont(ctx, weight, size, family) {
   ctx.font = `${weight} ${size}px ${family}`;
 }
 
-function rr(ctx, x, y, w, h, r) {
-  const k = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + k, y);
-  ctx.arcTo(x + w, y, x + w, y + h, k);
-  ctx.arcTo(x + w, y + h, x, y + h, k);
-  ctx.arcTo(x, y + h, x, y, k);
-  ctx.arcTo(x, y, x + w, y, k);
-  ctx.closePath();
-}
-
-function fillRR(ctx, x, y, w, h, r, color, shadow = false) {
+/** Texto condensado (escala horizontal). Devuelve el ancho dibujado. */
+function condensed(ctx, text, x, y, size, { color = C.ink, weight = 700, align = 'left', squeeze = CONDENSE } = {}) {
+  setFont(ctx, weight, size, F.display);
+  const w = ctx.measureText(text).width * squeeze;
+  const startX = align === 'right' ? x - w : align === 'center' ? x - w / 2 : x;
   ctx.save();
-  if (shadow) {
-    ctx.shadowColor = 'rgba(173,33,40,0.16)';
-    ctx.shadowBlur = 24;
-    ctx.shadowOffsetY = 6;
-  }
-  rr(ctx, x, y, w, h, r);
+  ctx.translate(startX, y);
+  ctx.scale(squeeze, 1);
   ctx.fillStyle = color;
-  ctx.fill();
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(text, 0, 0);
   ctx.restore();
+  return w;
 }
 
-/** Imagen recortada para llenar el rectángulo (object-fit: cover), con esquinas redondas. */
-function drawCover(ctx, img, x, y, w, h, r = 0, { focusX = 0.5, focusY = 0.5 } = {}) {
-  const s = Math.max(w / img.width, h / img.height);
-  const sw = w / s;
-  const sh = h / s;
-  const sx = Math.max(0, Math.min(img.width - sw, (img.width - sw) * focusX));
-  const sy = Math.max(0, Math.min(img.height - sh, (img.height - sh) * focusY));
-  ctx.save();
-  if (r) { rr(ctx, x, y, w, h, r); ctx.clip(); }
-  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
-  ctx.restore();
+function condensedWidth(ctx, text, size, weight = 700, squeeze = CONDENSE) {
+  setFont(ctx, weight, size, F.display);
+  return ctx.measureText(text).width * squeeze;
 }
 
-/** Ayame recortada: alto fijo, pegada abajo, centrada en `cx`. */
-function drawCutout(ctx, img, cx, bottom, height) {
-  if (!img) return;
-  const s = height / img.height;
-  const w = img.width * s;
-  ctx.save();
-  ctx.shadowColor = 'rgba(120,20,30,0.25)';
-  ctx.shadowBlur = 18;
-  ctx.drawImage(img, cx - w / 2, bottom - height, w, height);
-  ctx.restore();
+/** Parte `text` en líneas que caben en `maxW` (como mucho `maxLines`, con …). */
+function wrapCondensed(ctx, text, size, maxW, maxLines, weight = 700) {
+  // se mide en mayúsculas porque se dibuja en mayúsculas
+  const words = String(text ?? '').toUpperCase().split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = '';
+  for (const w of words) {
+    const next = cur ? `${cur} ${w}` : w;
+    if (condensedWidth(ctx, next, size, weight) <= maxW) { cur = next; continue; }
+    if (cur) lines.push(cur);
+    cur = w;
+    if (lines.length === maxLines) break;
+  }
+  if (lines.length < maxLines && cur) lines.push(cur);
+  if (lines.length > maxLines) lines.length = maxLines;
+  const used = lines.join(' ').split(/\s+/).length;
+  if (used < words.length || condensedWidth(ctx, lines[lines.length - 1] ?? '', size, weight) > maxW) {
+    let last = lines[lines.length - 1] ?? '';
+    while (last && condensedWidth(ctx, `${last}…`, size, weight) > maxW) last = last.slice(0, -1);
+    lines[lines.length - 1] = `${last.trimEnd()}…`;
+  }
+  return lines;
 }
 
 function ellipsize(ctx, text, maxW) {
@@ -158,103 +149,68 @@ function ellipsize(ctx, text, maxW) {
   return `${t.trimEnd()}…`;
 }
 
-/** Parte `text` en líneas que caben en `maxW` con la fuente ya puesta (máx. `maxLines`, con …). */
-function wrap(ctx, text, maxW, maxLines) {
-  const words = String(text ?? '').split(/\s+/).filter(Boolean);
-  const lines = [];
-  let cur = '';
-  let used = 0;
-  for (const w of words) {
-    const next = cur ? `${cur} ${w}` : w;
-    if (ctx.measureText(next).width <= maxW) { cur = next; used++; continue; }
-    if (cur) lines.push(cur);
-    if (lines.length === maxLines) { cur = ''; break; }
-    cur = w; used++;
-  }
-  if (cur && lines.length < maxLines) lines.push(cur);
-  const last = lines.length - 1;
-  if (last >= 0 && (used < words.length || ctx.measureText(lines[last]).width > maxW)) {
-    let t = lines[last];
-    while (t && ctx.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
-    lines[last] = `${t.trimEnd()}…`;
-  }
-  return lines;
-}
-
-/** Título gordo: relleno de color con borde blanco grueso (estilo pegatina). */
-function stickerText(ctx, text, x, y, size, { fill = C.acc, stroke = '#FFFFFF' } = {}) {
-  setFont(ctx, 800, size, F.display);
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = size * 0.18;
-  ctx.strokeStyle = C.accD;
-  ctx.strokeText(text, x, y + 4);
-  ctx.lineWidth = size * 0.13;
-  ctx.strokeStyle = stroke;
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = fill;
-  ctx.fillText(text, x, y);
-}
-
-/** Pastilla redondeada con texto. Devuelve su ancho. */
-function pill(ctx, text, x, y, { bg = C.soft, color = C.acc, size = 16, weight = 700, padX = 14, h = 32 } = {}) {
-  setFont(ctx, weight, size);
-  const w = ctx.measureText(text).width + padX * 2;
-  fillRR(ctx, x, y, w, h, h / 2, bg);
+function mono(ctx, text, x, y, size, color = C.muted, { weight = 400, align = 'left', spacing = 0 } = {}) {
+  setFont(ctx, weight, size, F.mono);
   ctx.fillStyle = color;
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, x + padX, y + h / 2 + 1);
+  ctx.textAlign = align;
   ctx.textBaseline = 'alphabetic';
-  return w;
+  if ('letterSpacing' in ctx) ctx.letterSpacing = `${spacing}px`;
+  ctx.fillText(text, x, y);
+  if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+  ctx.textAlign = 'left';
 }
 
-function background(ctx, W, H) {
-  const g = ctx.createLinearGradient(0, 0, W * 0.3, H);
-  g.addColorStop(0, C.bgA);
-  g.addColorStop(1, C.bgB);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = 'rgba(222,62,40,0.08)';
-  for (const [x, y, r] of [[40, 34, 10], [W - 60, 26, 6], [W * 0.45, 30, 8], [W * 0.7, 18, 5]]) {
-    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  }
+/** Imagen recortada para llenar el rectángulo (object-fit: cover). */
+function drawCover(ctx, img, x, y, w, h, { focusX = 0.5, focusY = 0.5 } = {}) {
+  const s = Math.max(w / img.width, h / img.height);
+  const sw = w / s;
+  const sh = h / s;
+  const sx = Math.max(0, Math.min(img.width - sw, (img.width - sw) * focusX));
+  const sy = Math.max(0, Math.min(img.height - sh, (img.height - sh) * focusY));
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
-/** Marca de agua 百鬼 vertical, muy suave. */
-function watermark(ctx, text, x, y, size) {
-  setFont(ctx, 900, size, F.jp);
-  ctx.fillStyle = 'rgba(222,62,40,0.08)';
-  ctx.textBaseline = 'top';
-  let cy = y;
-  for (const ch of text) { ctx.fillText(ch, x, cy); cy += size * 0.95; }
-  ctx.textBaseline = 'alphabetic';
-}
-
-/** Hueco con estilo cuando una portada no carga. */
-function coverPlaceholder(ctx, x, y, w, h, r, label) {
-  const g = ctx.createLinearGradient(x, y, x + w, y + h);
-  g.addColorStop(0, C.acc2);
-  g.addColorStop(1, C.accD);
+/** Arte de Ayame a la derecha, fundido hacia el fondo por la izquierda. */
+function drawArt(ctx, art, x, y, w, h, focusY = 0.25) {
+  if (!art) return;
   ctx.save();
-  rr(ctx, x, y, w, h, r);
-  ctx.fillStyle = g;
-  ctx.fill();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
   ctx.clip();
-  setFont(ctx, 800, Math.min(26, h * 0.26), F.display);
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  const [line] = wrap(ctx, String(label ?? '').toUpperCase(), w - 24, 1);
-  ctx.fillText(line ?? '', x + 12, y + h - 14);
+  drawCover(ctx, art, x, y, w, h, { focusX: 0.5, focusY });
+  const g = ctx.createLinearGradient(x, 0, x + w * 0.55, 0);
+  g.addColorStop(0, C.bg);
+  g.addColorStop(1, 'rgba(228,228,230,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, w * 0.55 + 1, h);
   ctx.restore();
 }
 
-/** Ondas de sonido decorativas. */
-function waveform(ctx, x, y, w, h, progress, seed = 7) {
-  const bars = Math.floor(w / 9);
-  let s = seed;
-  const rnd = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
-  for (let i = 0; i < bars; i++) {
-    const bh = Math.max(6, h * (0.25 + 0.75 * Math.abs(Math.sin(i * 0.45)) * (0.5 + rnd() * 0.5)));
-    fillRR(ctx, x + i * 9, y + (h - bh) / 2, 5, bh, 2.5, i / bars <= progress ? C.acc : C.line);
+/** Marca de agua vertical en japonés (百鬼). */
+function watermark(ctx, text, x, y, size) {
+  setFont(ctx, 900, size, F.jp);
+  ctx.fillStyle = C.wm;
+  ctx.textBaseline = 'top';
+  let cy = y;
+  for (const ch of text) {
+    ctx.fillText(ch, x, cy);
+    cy += size * 0.95;
   }
+  ctx.textBaseline = 'alphabetic';
+}
+
+/** Placeholder con estilo cuando una portada no carga. */
+function coverPlaceholder(ctx, x, y, w, h, label) {
+  ctx.save();
+  ctx.beginPath(); ctx.rect(x, y, w, h); ctx.clip();
+  ctx.fillStyle = C.ink;
+  ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(x, y + h - 6, w, 6);
+  const size = Math.min(28, h * 0.3);
+  const [line] = wrapCondensed(ctx, label, size, w - 24, 1);
+  condensed(ctx, line ?? '', x + 12, y + h - 18, size, { color: '#F2F3F5' });
+  ctx.restore();
 }
 
 function clock(sec) {
@@ -286,118 +242,114 @@ function clock(sec) {
  */
 async function nowPlayingCard(o) {
   if (!canvasLib) throw new Error('@napi-rs/canvas no está instalado');
-  const W = 1200, H = 540;
+  const W = 1200, H = 530;
   const canvas = canvasLib.createCanvas(W, H);
   const ctx = canvas.getContext('2d');
 
   const [cover, art] = await Promise.all([
     loadFirst(o.thumbnail),
-    loadImageCached(pickArt(o.artDir, ['nowplaying', 'player'])),
+    loadImageCached(pickArt(o.artDir, ['nowplaying', 'player', 'songs', 'home'])),
   ]);
 
-  background(ctx, W, H);
-  // panel grande (Ayame se sale por arriba)
-  const FX = 24, FY = 60, FW = W - 48, FH = H - 84;
-  fillRR(ctx, FX, FY, FW, FH, 34, C.frame);
-  watermark(ctx, '百鬼', FX + FW - 150, FY + 20, 120);
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
+  drawArt(ctx, art, W - 430, 0, 430, H, 0.2);
+  watermark(ctx, '百鬼', 22, 26, 150);
 
-  // panel blanco principal
-  const PX = FX + 22, PY = FY + 22, PW = art ? 790 : FW - 44, PH = FH - 44;
-  fillRR(ctx, PX, PY, PW, PH, 26, C.panel, true);
-
-  pill(ctx, o.paused ? '❚❚  PAUSED' : '♪  NOW PLAYING', PX + 26, PY + 22,
-    { bg: o.paused ? C.ink2 : C.acc, color: '#FFFFFF', size: 16, h: 34 });
-  setFont(ctx, 700, 22);
+  // franja superior y etiqueta
   ctx.fillStyle = C.acc;
-  ctx.textAlign = 'right';
-  ctx.fillText('♥', PX + PW - 28, PY + 48);
-  ctx.textAlign = 'left';
+  ctx.fillRect(0, 0, W, 8);
+  const label = o.paused ? '—01 / PAUSED' : '—01 / NOW PLAYING';
+  mono(ctx, label, 60, 64, 20, C.acc, { weight: 700, spacing: 3 });
 
-  // portada
-  const cx = PX + 26, cy = PY + 74, cw = 300, ch = 169;
-  if (cover) drawCover(ctx, cover, cx, cy, cw, ch, 18);
-  else coverPlaceholder(ctx, cx, cy, cw, ch, 18, o.title);
+  // portada con bloque rojo desplazado
+  const cx = 60, cy = 96, cw = 400, ch = 225;
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(cx + 12, cy + 12, cw, ch);
+  if (cover) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(cx, cy, cw, ch); ctx.clip();
+    drawCover(ctx, cover, cx, cy, cw, ch);
+    ctx.restore();
+  } else {
+    coverPlaceholder(ctx, cx, cy, cw, ch, o.title);
+  }
   if (o.paused) {
-    ctx.save(); rr(ctx, cx, cy, cw, ch, 18); ctx.fillStyle = 'rgba(42,31,36,0.45)'; ctx.fill(); ctx.restore();
-    fillRR(ctx, cx + cw / 2 - 22, cy + ch / 2 - 28, 14, 56, 4, '#FFFFFF');
-    fillRR(ctx, cx + cw / 2 + 8, cy + ch / 2 - 28, 14, 56, 4, '#FFFFFF');
+    ctx.fillStyle = 'rgba(24,24,29,0.55)';
+    ctx.fillRect(cx, cy, cw, ch);
+    ctx.fillStyle = '#F2F3F5';
+    ctx.fillRect(cx + cw / 2 - 26, cy + ch / 2 - 34, 18, 68);
+    ctx.fillRect(cx + cw / 2 + 8, cy + ch / 2 - 34, 18, 68);
   }
 
   // título y datos
-  const tx = cx + cw + 26, tMax = PX + PW - 26 - tx;
-  setFont(ctx, 800, 38, F.display);
-  const lines = wrap(ctx, o.title, tMax, 2);
-  ctx.fillStyle = C.ink;
-  let ty = cy + 34;
-  for (const line of lines) { ctx.fillText(line, tx, ty); ty += 42; }
-  setFont(ctx, 400, 19);
+  const tx = 500, tMax = (art ? W - 430 + 150 : W - 60) - tx;
+  const lines = wrapCondensed(ctx, o.title, 58, tMax, 2);
+  let ty = 150;
+  for (const line of lines) { condensed(ctx, line, tx, ty, 58); ty += 56; }
+  setFont(ctx, 400, 22, F.body);
   ctx.fillStyle = C.ink2;
   ctx.fillText(ellipsize(ctx, `Requested by ${o.requester ?? 'someone'}`, tMax), tx, ty + 4);
 
+  // chips de estado
   const chips = [
-    `Vol ${o.volume ?? 100}%`,
-    o.loop === 'track' ? 'Loop song' : o.loop === 'queue' ? 'Loop queue' : 'Loop off',
+    `VOL ${o.volume ?? 100}%`,
+    o.loop === 'track' ? 'LOOP SONG' : o.loop === 'queue' ? 'LOOP QUEUE' : 'LOOP OFF',
   ];
-  if (o.filter) chips.push(String(o.filter));
-  if (o.autoplay) chips.push('Autoplay');
+  if (o.filter) chips.push(String(o.filter).toUpperCase());
+  if (o.autoplay) chips.push('AUTOPLAY');
   let chipX = tx;
+  const chipY = ty + 30;
+  setFont(ctx, 700, 15, F.mono);
   for (const c of chips) {
-    setFont(ctx, 700, 15);
-    if (chipX + ctx.measureText(c).width + 24 > PX + PW - 20) break;
-    chipX += pill(ctx, c, chipX, ty + 22, { size: 15, h: 30, padX: 12 }) + 8;
+    const w = ctx.measureText(c).width + 22;
+    ctx.fillStyle = C.card;
+    ctx.fillRect(chipX, chipY, w, 30);
+    ctx.fillStyle = C.ink;
+    ctx.fillText(c, chipX + 11, chipY + 20);
+    chipX += w + 8;
   }
 
-  // ondas + barra de progreso
+  // barra de progreso
+  const px = 60, py = 372, pw = W - 120 - (art ? 250 : 0);
   const total = Number(o.durationSec) || 0;
   const pos = Math.min(total || Infinity, Number(o.positionSec) || 0);
-  const prog = total ? pos / total : 1;
-  const wx = cx, wy = cy + ch + 22, ww = PW - 52;
-  waveform(ctx, wx, wy, ww, 44, prog, (o.title?.length ?? 7) + 3);
-  const by = wy + 62;
-  const kx = wx + Math.max(10, ww * prog);
-  fillRR(ctx, wx, by, ww, 10, 5, C.line);
-  fillRR(ctx, wx, by, Math.max(10, ww * prog), 10, 5, C.acc);
-  ctx.save();
-  ctx.shadowColor = 'rgba(173,33,40,0.35)'; ctx.shadowBlur = 8;
-  ctx.beginPath(); ctx.arc(kx, by + 5, 11, 0, Math.PI * 2); ctx.fillStyle = '#FFFFFF'; ctx.fill();
-  ctx.restore();
-  ctx.beginPath(); ctx.arc(kx, by + 5, 6, 0, Math.PI * 2); ctx.fillStyle = C.acc; ctx.fill();
-
-  setFont(ctx, 700, 17);
-  ctx.fillStyle = C.ink2;
-  const timeY = by + 38;
-  ctx.fillText(total ? clock(pos) : `LIVE · ${clock(pos)}`, wx, timeY);
-  if (total) { ctx.textAlign = 'right'; ctx.fillStyle = C.muted; ctx.fillText(clock(total), wx + ww, timeY); ctx.textAlign = 'left'; }
-
-  // a continuación, entre los dos tiempos
-  const next = (o.upNext ?? []).slice(0, 2);
-  const more = (o.queueCount ?? 0) - next.length;
-  const nextText = next.length ? next.map((t, i) => `${i + 1}. ${t}`).join('   ') : 'Nothing yet, add more songs~';
-  const nx = wx + 110;
-  setFont(ctx, 700, 15);
-  ctx.fillStyle = C.acc;
-  ctx.fillText('UP NEXT', nx, timeY);
-  const upW = ctx.measureText('UP NEXT').width + 12;
-  const moreText = more > 0 ? `+${more} more` : '';
-  const moreW = moreText ? ctx.measureText(moreText).width + 14 : 0;
-  setFont(ctx, 400, 16);
-  ctx.fillStyle = C.ink2;
-  const nMax = wx + ww - 80 - (nx + upW) - moreW;
-  const shown = ellipsize(ctx, nextText, nMax);
-  ctx.fillText(shown, nx + upW, timeY);
-  if (moreText) {
-    const after = nx + upW + ctx.measureText(shown).width + 14;
-    setFont(ctx, 700, 14);
-    ctx.fillStyle = C.muted;
-    ctx.fillText(moreText, after, timeY);
+  ctx.fillStyle = C.track;
+  ctx.fillRect(px, py, pw, 10);
+  if (total) {
+    const fw = Math.max(10, Math.round(pw * (pos / total)));
+    ctx.fillStyle = C.acc;
+    ctx.fillRect(px, py, fw, 10);
+    ctx.fillStyle = C.ink;
+    ctx.fillRect(px + fw - 4, py - 7, 8, 24);
+    mono(ctx, clock(pos), px, py + 42, 20, C.ink, { weight: 700 });
+    mono(ctx, clock(total), px + pw, py + 42, 20, C.muted, { align: 'right' });
+  } else {
+    ctx.fillStyle = C.acc;
+    ctx.fillRect(px, py, pw, 10);
+    mono(ctx, `LIVE · ${clock(pos)}`, px, py + 42, 20, C.acc, { weight: 700 });
   }
 
-  // Ayame recortada, saliéndose del panel por arriba
-  if (art) drawCutout(ctx, art, FX + FW - 170, H - 24, H - 8);
+  // a continuación (debajo de los tiempos)
+  const next = (o.upNext ?? []).slice(0, 2);
+  const ny = py + 80;
+  mono(ctx, '—02 / UP NEXT', px, ny, 16, C.acc, { weight: 700, spacing: 2 });
+  setFont(ctx, 400, 18, F.body);
+  ctx.fillStyle = C.ink2;
+  const more = (o.queueCount ?? 0) - next.length;
+  const moreText = more > 0 ? `+${more} MORE` : '';
+  const nMax = pw - 175 - (moreText ? 120 : 0);
+  const nextText = next.length
+    ? next.map((t, i) => `${i + 1}. ${t}`).join('    ')
+    : 'Nothing yet — add more songs!';
+  ctx.fillText(ellipsize(ctx, nextText, nMax), px + 175, ny);
+  if (moreText) mono(ctx, moreText, px + pw, ny, 15, C.muted, { align: 'right', spacing: 1 });
 
-  setFont(ctx, 700, 13);
-  ctx.fillStyle = 'rgba(173,33,40,0.6)';
-  ctx.fillText('AYAME · 百鬼あやめ', FX + 14, H - 7);
+  // pie
+  ctx.fillStyle = C.ink;
+  ctx.fillRect(0, H - 40, W, 40);
+  mono(ctx, 'AYAME · 百鬼あやめ', 60, H - 14, 15, '#F2F3F5', { weight: 700, spacing: 2 });
+  mono(ctx, o.paused ? 'PRESS ▶ TO RESUME' : 'YO IS PLAYING THIS FOR YOU, HUMANS~', W - 60, H - 14, 15, '#9CA3AF', { align: 'right', spacing: 1 });
 
   return canvas.encode('png');
 }
@@ -415,38 +367,44 @@ async function nowPlayingCard(o) {
  */
 async function addedCard(o) {
   if (!canvasLib) throw new Error('@napi-rs/canvas no está instalado');
-  const W = 1200, H = 210;
+  const W = 1200, H = 220;
   const canvas = canvasLib.createCanvas(W, H);
   const ctx = canvas.getContext('2d');
   const cover = await loadFirst(o.thumbnail);
 
-  background(ctx, W, H);
-  fillRR(ctx, 20, 18, W - 40, H - 36, 28, C.panel, true);
-
-  const cx = 44, cy = 38, cw = 240, ch = 134;
-  if (cover) drawCover(ctx, cover, cx, cy, cw, ch, 16);
-  else coverPlaceholder(ctx, cx, cy, cw, ch, 16, o.title);
-
-  // posición en una burbuja a la derecha
-  const bx = W - 150;
-  fillRR(ctx, bx, 44, 100, 100, 50, C.soft);
-  setFont(ctx, 800, 44, F.display);
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = C.acc;
-  ctx.textAlign = 'center';
-  ctx.fillText(`#${o.position ?? '?'}`, bx + 50, 110);
-  ctx.textAlign = 'left';
+  ctx.fillRect(0, 0, 10, H);
 
-  const tx = cx + cw + 26, tMax = bx - 24 - tx;
-  pill(ctx, '+  ADDED TO QUEUE', tx, 38, { bg: C.acc, color: '#FFFFFF', size: 14, h: 28 });
-  setFont(ctx, 800, 32, F.display);
-  ctx.fillStyle = C.ink;
-  let ty = 102;
-  for (const line of wrap(ctx, o.title, tMax, 2)) { ctx.fillText(line, tx, ty); ty += 36; }
+  // portada
+  const cx = 48, cy = 30, cw = 284, ch = 160;
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(cx + 9, cy + 9, cw, ch);
+  if (cover) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(cx, cy, cw, ch); ctx.clip();
+    drawCover(ctx, cover, cx, cy, cw, ch);
+    ctx.restore();
+  } else {
+    coverPlaceholder(ctx, cx, cy, cw, ch, o.title);
+  }
+
+  // número grande de posición a la derecha
+  const pos = `#${o.position ?? '?'}`;
+  const posW = condensedWidth(ctx, pos, 150);
+  condensed(ctx, pos, W - 48, 168, 150, { color: C.wm, align: 'right' });
+
+  const tx = 372, tMax = W - 48 - posW - 30 - tx;
+  mono(ctx, '+ ADDED TO QUEUE', tx, 62, 18, C.acc, { weight: 700, spacing: 3 });
+  const lines = wrapCondensed(ctx, o.title, 46, tMax, 2);
+  let ty = 112;
+  for (const line of lines) { condensed(ctx, line, tx, ty, 46); ty += 44; }
   const meta = [o.duration, o.requester ? `by ${o.requester}` : null, o.position === 1 ? 'up next' : `position ${o.position}`]
-    .filter(Boolean).join('  ·  ');
-  setFont(ctx, 400, 17);
+    .filter(Boolean).join('  ·  ').toUpperCase();
+  setFont(ctx, 400, 18, F.mono);
   ctx.fillStyle = C.muted;
-  ctx.fillText(ellipsize(ctx, meta, tMax), tx, H - 36);
+  ctx.fillText(ellipsize(ctx, meta, tMax), tx, H - 30);
 
   return canvas.encode('png');
 }
@@ -455,8 +413,8 @@ async function addedCard(o) {
 
 /**
  * @param {object} o
- * @param {string} o.heading       p. ej. "Good deals"
- * @param {string} o.label         p. ej. "−75% or more"
+ * @param {string} o.heading       p. ej. "GOOD DEALS"
+ * @param {string} o.label         p. ej. "−75% OR MORE"
  * @param {Array<{title: string, store?: string, price?: string, was?: string,
  *                discount?: number|null, note?: string, image?: string|string[]}>} o.items
  * @param {string} [o.footer]
@@ -466,88 +424,88 @@ async function addedCard(o) {
 async function listCard(o) {
   if (!canvasLib) throw new Error('@napi-rs/canvas no está instalado');
   const items = (o.items ?? []).slice(0, 10);
-  const W = 1200, HEAD = 250, ROW = 118, FOOT = 56;
+  const W = 1200, HEAD = 210, ROW = 124, FOOT = 56;
   const H = HEAD + items.length * ROW + FOOT;
   const canvas = canvasLib.createCanvas(W, H);
   const ctx = canvas.getContext('2d');
 
   const [art, ...covers] = await Promise.all([
-    loadImageCached(pickArt(o.artDir, ['deals', 'games'])),
+    loadImageCached(pickArt(o.artDir, ['deals', 'games', 'home', 'logs'])),
     ...items.map(it => loadFirst(it.image)),
   ]);
 
-  background(ctx, W, H);
-  const FX = 24, FY = 70, FW = W - 48, FH = H - FY - 24;
-  fillRR(ctx, FX, FY, FW, FH, 34, C.frame);
-  watermark(ctx, '百鬼', FX + FW - 130, FY + 24, 90);
+  ctx.fillStyle = C.bg;
+  ctx.fillRect(0, 0, W, H);
 
-  // cabecera: título pegatina + etiqueta
-  const listW = art ? 730 : FW - 44;
-  stickerText(ctx, `${String(o.heading ?? '').toUpperCase()}!`, FX + 40, FY + 96, 76);
-  pill(ctx, String(o.label ?? ''), FX + 44, FY + 118, { bg: C.panel, color: C.acc, size: 16, h: 32 });
+  // cabecera
+  drawArt(ctx, art, W - 460, 0, 460, HEAD, 0.3);
+  watermark(ctx, '百鬼', W - 520, 20, 84);
+  ctx.fillStyle = C.acc;
+  ctx.fillRect(0, 0, W, 8);
+  mono(ctx, `—03 / ${o.label ?? ''}`.toUpperCase(), 60, 66, 20, C.acc, { weight: 700, spacing: 3 });
+  condensed(ctx, String(o.heading ?? '').toUpperCase(), 56, 160, 104);
+  ctx.fillStyle = C.ink;
+  ctx.fillRect(60, HEAD - 14, W - 120, 3);
 
+  // filas
   items.forEach((it, i) => {
-    const x = FX + 22, y = HEAD + i * ROW, w = listW, h = ROW - 14;
-    fillRR(ctx, x, y, w, h, 22, C.panel, true);
-
-    // número
-    fillRR(ctx, x + 16, y + h / 2 - 20, 40, 40, 20, C.soft);
-    setFont(ctx, 800, 20, F.display);
-    ctx.fillStyle = C.acc;
-    ctx.textAlign = 'center';
-    ctx.fillText(String(i + 1), x + 36, y + h / 2 + 7);
-    ctx.textAlign = 'left';
-
-    const cx = x + 70, cy = y + 12, cw = 170, ch = h - 24;
-    if (covers[i]) drawCover(ctx, covers[i], cx, cy, cw, ch, 14);
-    else coverPlaceholder(ctx, cx, cy, cw, ch, 14, it.title);
-
-    const priceW = 140;
-    const tx = cx + cw + 20;
-    const tMax = x + w - priceW - tx;
-    setFont(ctx, 800, 27, F.display);
-    ctx.fillStyle = C.ink;
-    const [line] = wrap(ctx, it.title, tMax, 1);
-    ctx.fillText(line ?? '', tx, y + 44);
-    setFont(ctx, 400, 16);
-    ctx.fillStyle = C.muted;
-    ctx.fillText(ellipsize(ctx, [it.store, it.note].filter(Boolean).join('  ·  '), tMax), tx, y + 72);
-
-    // precio
-    const rx = x + w - 22;
-    const isFree = !!it.price && /free/i.test(it.price);
-    const isSoon = !!it.price && /soon/i.test(it.price);
-    if (it.discount != null && !isFree && !isSoon) {
-      const tag = `−${Math.round(it.discount)}%`;
-      setFont(ctx, 700, 15);
-      const tw = ctx.measureText(tag).width + 22;
-      pill(ctx, tag, rx - tw, y + 12, { bg: C.acc, color: '#FFFFFF', size: 15, h: 26, padX: 11 });
+    const y = HEAD + i * ROW;
+    if (i % 2 === 1) {
+      ctx.fillStyle = C.card;
+      ctx.fillRect(40, y + 4, W - 80, ROW - 8);
     }
-    setFont(ctx, 800, 34, F.display);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = isFree ? C.ok : isSoon ? C.ink2 : C.ink;
-    ctx.fillText(isFree ? 'FREE' : isSoon ? 'SOON' : (it.price ?? ''), rx, y + 72);
+    mono(ctx, String(i + 1).padStart(2, '0'), 60, y + 72, 26, C.acc, { weight: 700 });
+
+    const cx = 112, cy = y + 16, cw = 196, ch = 92;
+    const cover = covers[i];
+    if (cover) {
+      ctx.save();
+      ctx.beginPath(); ctx.rect(cx, cy, cw, ch); ctx.clip();
+      drawCover(ctx, cover, cx, cy, cw, ch);
+      ctx.restore();
+    } else {
+      coverPlaceholder(ctx, cx, cy, cw, ch, it.title);
+    }
+
+    const tx = cx + cw + 24;
+    const priceW = 300;
+    const tMax = W - 60 - priceW - tx - 10;
+    const [line] = wrapCondensed(ctx, it.title, 42, tMax, 1);
+    condensed(ctx, line ?? '', tx, y + 58, 42);
+    setFont(ctx, 400, 18, F.mono);
+    ctx.fillStyle = C.muted;
+    ctx.fillText(ellipsize(ctx, [it.store, it.note].filter(Boolean).join(' · ').toUpperCase(), tMax), tx, y + 92);
+
+    // precio a la derecha
+    const rx = W - 60;
+    const isFree = it.price && /free/i.test(it.price);
+    if (it.discount != null && !isFree) {
+      const tag = `−${Math.round(it.discount)}%`;
+      setFont(ctx, 700, 22, F.mono);
+      const tw = ctx.measureText(tag).width + 24;
+      ctx.fillStyle = C.acc;
+      ctx.fillRect(rx - priceW + 10, y + 30, tw, 38);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(tag, rx - priceW + 22, y + 57);
+    }
+    if (isFree) condensed(ctx, 'FREE', rx, y + 66, 52, { align: 'right', color: C.ok });
+    else if (it.price) condensed(ctx, it.price, rx, y + 66, 52, { align: 'right' });
     if (it.was) {
-      setFont(ctx, 400, 15);
+      setFont(ctx, 400, 18, F.mono);
       const ww = ctx.measureText(it.was).width;
       ctx.fillStyle = C.muted;
-      ctx.fillText(it.was, rx, y + 94);
-      ctx.fillRect(rx - ww, y + 89, ww, 1.5);
+      ctx.textAlign = 'right';
+      ctx.fillText(it.was, rx, y + 96);
+      ctx.textAlign = 'left';
+      ctx.fillRect(rx - ww, y + 90, ww, 2);
     }
-    ctx.textAlign = 'left';
   });
 
-  // Ayame recortada a la derecha, saliéndose por arriba
-  if (art) {
-    // pegada al borde de abajo del panel y sin tapar la lista
-    const artH = Math.min(H - 40, 600, ((FX + FW - (FX + 22 + listW) - 10) / art.width) * art.height);
-    drawCutout(ctx, art, (FX + 22 + listW + FX + FW) / 2 + 6, FY + FH, artH);
-  }
-
-  setFont(ctx, 700, 13);
-  ctx.fillStyle = 'rgba(173,33,40,0.6)';
-  ctx.fillText('AYAME · 百鬼あやめ', FX + 14, H - 7);
-  if (o.footer) { ctx.textAlign = 'right'; ctx.fillText(o.footer, W - FX - 14, H - 7); ctx.textAlign = 'left'; }
+  // pie
+  ctx.fillStyle = C.ink;
+  ctx.fillRect(0, H - 40, W, 40);
+  mono(ctx, 'AYAME · 百鬼あやめ', 60, H - 14, 15, '#F2F3F5', { weight: 700, spacing: 2 });
+  if (o.footer) mono(ctx, o.footer.toUpperCase(), W - 60, H - 14, 15, '#9CA3AF', { align: 'right', spacing: 1 });
 
   return canvas.encode('png');
 }
