@@ -57,6 +57,13 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       infoFile: resolve(env.API_INFO_FILE, '.ayame-api.json'),
     }),
 
+    // Spotify (opcional): con estas claves se leen artista y título por la Web API
+    // y funcionan también los enlaces de álbumes y playlists.
+    spotify: Object.freeze({
+      clientId:     env.SPOTIFY_CLIENT_ID || '',
+      clientSecret: env.SPOTIFY_CLIENT_SECRET || '',
+    }),
+
     launcher: Object.freeze({
       guildId:       env.LAUNCHER_GUILD_ID || '',
       textChannelId: env.LAUNCHER_TEXT_CHANNEL_ID || '',

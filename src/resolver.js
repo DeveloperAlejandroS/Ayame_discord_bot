@@ -6,6 +6,15 @@ const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 const YT_URL_REGEX   = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/.+/;
 const PLAYLIST_REGEX = /[?&]list=([a-zA-Z0-9_-]+)/;
 
+// SoundCloud: los enlaces van directos a yt-dlp, como los de YouTube.
+// on.soundcloud.com son enlaces cortos de compartir (yt-dlp los sigue) y
+// api-v2.soundcloud.com/tracks/N sale en los sets largos.
+const SOUNDCLOUD_URL_REGEX = /^(https?:\/\/)?((www|m|on|api|api-v2)\.)?soundcloud\.com\/[^\s]+$/i;
+const SOUNDCLOUD_SET_REGEX = /^(https?:\/\/)?((www|m)\.)?soundcloud\.com\/[^/\s]+\/sets\/[^\s]+$/i;
+
+const isSoundCloudUrl = q => SOUNDCLOUD_URL_REGEX.test(String(q ?? '').trim());
+const isSoundCloudSet = q => SOUNDCLOUD_SET_REGEX.test(String(q ?? '').trim());
+
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function formatDuration(seconds) {
@@ -34,6 +43,23 @@ function lineToTrack(line) {
 }
 
 const PRINT_FMT = '%(id)s\t%(title)s\t%(duration)s\t%(thumbnail)s';
+
+// Para enlaces que no son de YouTube (SoundCloud): la URL sale de webpage_url.
+const DIRECT_FMT = PRINT_FMT + '\t%(webpage_url)s';
+
+/** Como lineToTrack, pero para sitios que no son YouTube. */
+function directLineToTrack(line, fallbackUrl) {
+  const [id, title, dur, thumb, pageUrl] = line.split('\t');
+  if (!id || id === 'NA') return null;
+  const seconds = parseFloat(dur) || 0;
+  return {
+    title:     title && title !== 'NA' ? title : 'Unknown',
+    url:       pageUrl && /^https?:\/\//.test(pageUrl) ? pageUrl : fallbackUrl,
+    duration:  formatDuration(seconds),
+    durationSec: Math.floor(seconds),
+    thumbnail: thumb && thumb.startsWith('http') ? thumb : null,
+  };
+}
 
 // Las búsquedas de YouTube a veces devuelven un canal (id "UC…" de 24
 // caracteres) o una playlist antes que los vídeos: eso no se puede reproducir.
@@ -78,6 +104,7 @@ function shuffle(arr) {
 // ── Single track ──────────────────────────────────────────────────────────────
 
 async function resolveTrack(query) {
+  if (isSoundCloudUrl(query)) return resolveDirect(query);
   const isUrl  = YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query);
   // Se piden varios resultados para saltar canales y playlists.
   const target = isUrl ? query : `ytsearch5:${query}`;
@@ -89,6 +116,20 @@ async function resolveTrack(query) {
   const track = lines.map(lineToTrack).find(t => isUrl ? t : isVideoTrack(t));
   if (!track) throw new Error('No results found for that query.');
   console.log(isUrl ? '[Resolver] Direct URL:' : '[Resolver] Found:', track.title);
+  return track;
+}
+
+/** Enlace directo de otro sitio (SoundCloud): sin filtros de YouTube. */
+async function resolveDirect(url) {
+  const lines = await runYtdlp([
+    '--no-playlist', '--flat-playlist', '--no-warnings',
+    '--playlist-items', '1',
+    '--print', DIRECT_FMT,
+    '--', url,
+  ]);
+  const track = lines.map(l => directLineToTrack(l, url)).find(Boolean);
+  if (!track) throw new Error('No results found for that link.');
+  console.log('[Resolver] Direct URL:', track.title);
   return track;
 }
 
@@ -201,6 +242,77 @@ async function resolvePlaylistLazy(url, shouldShuffle, onBatch) {
   return { firstTrack, title, totalEstimate: entries.length };
 }
 
+// ── Listas que se resuelven poco a poco (Spotify, sets de SoundCloud) ────────
+
+const LAZY_CAP = 100;
+
+/**
+ * Enlaces de las canciones de un set de SoundCloud (hasta LAZY_CAP). En modo
+ * plano yt-dlp no da los títulos, así que cada enlace se resuelve después.
+ * @returns {Promise<{ title: string, urls: string[] }>}
+ */
+async function fetchSoundCloudSet(url) {
+  const lines = await runYtdlp([
+    '--flat-playlist', '--no-warnings',
+    '--playlist-end', String(LAZY_CAP),
+    '--print', '%(url)s\t%(webpage_url)s\t%(playlist_title)s',
+    '--', url,
+  ], 60_000);
+  let title = 'SoundCloud';
+  const urls = [];
+  for (const line of lines) {
+    const [entryUrl, pageUrl, plTitle] = line.split('\t');
+    if (plTitle && plTitle !== 'NA') title = plTitle;
+    const u = [pageUrl, entryUrl].find(x => x && /^https?:\/\//.test(x));
+    if (u && !urls.includes(u)) urls.push(u);
+  }
+  if (!urls.length) throw new Error('Set appears to be empty or private.');
+  return { title, urls };
+}
+
+/**
+ * Como resolvePlaylistLazy, pero para listas de búsquedas o enlaces que aún
+ * hay que pasar por yt-dlp uno a uno: resuelve el primero que funcione y el
+ * resto en segundo plano, en orden, y los va encolando con `onBatch`.
+ * Si `onBatch` devuelve false (la cola ya no existe), se deja de resolver.
+ * @param {string[]} items búsquedas o URLs
+ * @param {boolean} shouldShuffle
+ * @param {(tracks: object[]) => (void|boolean)} onBatch
+ * @param {{ title?: string, resolve?: (q: string) => Promise<object>, concurrency?: number }} [opts]
+ * @returns {Promise<{ firstTrack: object, title: string, totalEstimate: number }>}
+ */
+async function resolveListLazy(items, shouldShuffle, onBatch, { title = 'Playlist', resolve = resolveTrack, concurrency = 4 } = {}) {
+  const list = items.slice(0, LAZY_CAP);
+  if (!list.length) throw new Error('Playlist appears to be empty.');
+  if (shouldShuffle) shuffle(list);
+
+  // La primera que funcione (se prueban unas pocas por si alguna falla).
+  let firstTrack = null;
+  let next = 0;
+  while (!firstTrack && next < Math.min(list.length, 5)) {
+    try { firstTrack = await resolve(list[next]); } catch (err) { console.warn('[Resolver] Salto:', list[next], '-', err.message); }
+    next++;
+  }
+  if (!firstTrack) throw new Error('None of the playlist tracks could be found.');
+
+  const rest = list.slice(next);
+  if (rest.length) {
+    setImmediate(async () => {
+      let added = 0;
+      for (let i = 0; i < rest.length; i += concurrency) {
+        const results = await Promise.allSettled(rest.slice(i, i + concurrency).map(q => resolve(q)));
+        const tracks = results.filter(r => r.status === 'fulfilled' && r.value).map(r => r.value);
+        if (tracks.length) {
+          if (onBatch(tracks) === false) { console.log('[Resolver] Cola cerrada; dejo de resolver la lista.'); return; }
+          added += tracks.length;
+        }
+      }
+      console.log(`[Resolver] "${title}": ${added + 1}/${list.length} canciones en cola.`);
+    });
+  }
+  return { firstTrack, title, totalEstimate: list.length };
+}
+
 // Las playlists Radio/Mix de YouTube (RD..., RDMM, start_radio) son infinitas y
 // autogeneradas: solo reproducimos el vídeo del enlace.
 const RADIO_PLAYLIST_REGEX = /[?&]list=(RD|RDMM|RDEM|FL)[a-zA-Z0-9_-]*/;
@@ -242,6 +354,12 @@ module.exports = {
   videoId,
   isVideoTrack,
   YT_URL_REGEX,
+  SOUNDCLOUD_URL_REGEX,
+  isSoundCloudUrl,
+  isSoundCloudSet,
+  fetchSoundCloudSet,
+  resolveListLazy,
+  directLineToTrack,
   resolvePlaylistLazy,
   isPlaylistUrl,
   isRadioUrl,
