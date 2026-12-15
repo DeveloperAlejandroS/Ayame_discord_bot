@@ -361,11 +361,15 @@ async function play(message, args) {
   // ── Single track ─────────────────────────────────────────────────────────────
   const msg = await message.reply({ embeds: [infoEmbed('🔍 Searching~!', `Looking for \`${query}\`... 🌸`)] });
   if (YT_URL_REGEX.test(query)) MusicQueue.prefetchStreamUrl(query); // en paralelo con resolveTrack
+  // Entrar al canal de voz mientras yt-dlp busca: así no se espera una cosa tras otra.
+  const queueP = ensureQueue(message, voiceChannel);
+  queueP.catch(() => {});
   try {
     const track = await resolveTrack(query);
+    MusicQueue.prefetchStreamUrl(track.url); // la URL directa se pide ya, sin esperar al canal
     track.requester = message.author.username;
-      track.requesterId = message.author.id;
-    const queue = await ensureQueue(message, voiceChannel);
+    track.requesterId = message.author.id;
+    const queue = await queueP;
     await queue.enqueue(track);
 
     const isNowPlaying = queue.current?.url === track.url;
@@ -384,11 +388,14 @@ async function play(message, args) {
 
 /** Encola una canción que da `getTrack` y actualiza el mensaje `msg`. */
 async function playSingle(message, voiceChannel, msg, getTrack) {
+  const queueP = ensureQueue(message, voiceChannel);
+  queueP.catch(() => {});
   try {
     const track = await getTrack();
+    MusicQueue.prefetchStreamUrl(track.url);
     track.requester = message.author.username;
     track.requesterId = message.author.id;
-    const queue = await ensureQueue(message, voiceChannel);
+    const queue = await queueP;
     await queue.enqueue(track);
     if (queue.current?.url === track.url) {
       await msg.delete().catch(() => {});
