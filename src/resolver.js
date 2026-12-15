@@ -137,22 +137,21 @@ async function resolveDirect(url) {
  * Plan B cuando YouTube falla: la misma canción en SoundCloud.
  * Quita lo típico de los títulos de YouTube ("(Official Video)", "[HD]"...).
  * @param {string} title
- * @returns {Promise<object|null>}
+ * @returns {Promise<object[]>} candidatas (hay que descartar las de 30 s de prueba)
  */
 async function searchSoundCloud(title, timeoutMs = 20_000) {
   const q = String(title ?? '')
     .replace(/[([【].*?[)\]】]/g, ' ')
     .replace(/\b(official|video|videoclip|lyrics?|audio|hd|4k|mv)\b/gi, ' ')
     .replace(/\s+/g, ' ').trim();
-  if (q.length < 2) return null;
+  if (q.length < 2) return [];
   const lines = await runYtdlp([
     '--flat-playlist', '--no-warnings',
     '--print', `${PRINT_FMT}\t%(url)s`,
     '--', `scsearch3:${q}`,
   ], timeoutMs);
-  const track = lines.map(l => directLineToTrack(l, null))
-    .find(t => t?.url && /soundcloud\.com\//.test(t.url) && (!t.durationSec || t.durationSec >= 60));
-  return track ?? null;
+  return lines.map(l => directLineToTrack(l, null))
+    .filter(t => t?.url && /soundcloud\.com\//.test(t.url) && (!t.durationSec || t.durationSec >= 60));
 }
 
 // ── Búsqueda para el autocompletado ──────────────────────────────────────────

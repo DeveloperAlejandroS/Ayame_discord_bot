@@ -98,6 +98,7 @@ client.once(Events.ClientReady, async () => {
     startAutoUpdate({
       everyHours: config.ytdlp.updateEveryHours,
       isBusy: () => allQueues().some(q => q.current),
+      onDone: async () => { const v = await getVersion(); if (v) ytdlpVersion = v; },
     });
   }
   if (config.api.enabled) await startLauncherApi();

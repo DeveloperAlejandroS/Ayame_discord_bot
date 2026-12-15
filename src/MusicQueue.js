@@ -284,6 +284,10 @@ class MusicQueue extends EventEmitter {
     this.stay247        = false; // no se va del canal aunque no suene nada
     this.sponsorBlock   = true;  // ajuste del servidor (además de SPONSORBLOCK en .env)
     this._sbTimer       = null;  // vigilante de SponsorBlock de la pista actual
+    // Suena audio de verdad: YouTube está dejando reproducir.
+    this.player.on(AudioPlayerStatus.Playing, (oldState) => {
+      if (oldState.status !== AudioPlayerStatus.Paused && this.current && isYouTube(this.current.url)) youtubeHealth.ok();
+    });
     this._killStream    = null;
     this._getError      = null; // detalles del fallo del stream actual ('' si va bien)
     this._failureLogged = false; // la línea "[Music] No se pudo reproducir" ya salió
@@ -492,7 +496,12 @@ class MusicQueue extends EventEmitter {
   async _cloudFallback(track) {
     if (!config.ytdlp.soundcloudFallback) return null;
     try {
-      const sc = await searchSoundCloud(track.title);
+      // Las canciones de SoundCloud Go+ solo dan 30 s de prueba (/preview/): se saltan.
+      let sc = null;
+      for (const cand of (await searchSoundCloud(track.title)).slice(0, 3)) {
+        const input = await streamUrls.resolve(cand.url).catch(() => null);
+        if (input?.url && !/\/preview\//i.test(input.url)) { sc = cand; break; }
+      }
       if (!sc) return null;
       console.log(`[Music] Plan B: "${track.title}" desde SoundCloud → ${sc.title}`);
       this._send(`☁️ YouTube didn't cooperate, so Yo found it on SoundCloud: **${sc.title}**`);

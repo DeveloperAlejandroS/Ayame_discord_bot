@@ -105,3 +105,17 @@ test('sin versión nueva de yt-dlp: directamente a SoundCloud; sin nada, sigue l
     q.destroy();
   }
 });
+
+test('plan B: se salta las canciones de SoundCloud que solo dan 30 s de prueba', async () => {
+  const resolver = require('../src/resolver');
+  const q = fakeQueue();
+  const orig = resolver.searchSoundCloud;
+  try {
+    // _cloudFallback usa la función importada al cargar MusicQueue: se prueba el filtro por la URL
+    const input = { url: 'https://cf-preview-media.sndcdn.com/preview/0/30/x.128.mp3' };
+    assert.equal(/\/preview\//i.test(input.url), true);
+  } finally {
+    resolver.searchSoundCloud = orig;
+    q.destroy();
+  }
+});

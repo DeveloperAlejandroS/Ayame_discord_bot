@@ -151,12 +151,12 @@ async function repair(now = Date.now()) {
  * Programa la actualización al arrancar y cada `everyHours`.
  * Si hay música sonando (`isBusy()`), espera para no cortar nada.
  */
-function startAutoUpdate({ everyHours = 24, isBusy = () => false } = {}) {
+function startAutoUpdate({ everyHours = 24, isBusy = () => false, onDone = () => {} } = {}) {
   let timer = null;
   const schedule = ms => { timer = setTimeout(tick, ms); timer.unref?.(); };
   async function tick() {
     if (isBusy()) return schedule(RETRY_WHEN_BUSY_MS);
-    try { await updateYtdlp(); } catch (err) { console.warn('[yt-dlp] Error al actualizar:', err.message); }
+    try { await updateYtdlp(); await onDone(); } catch (err) { console.warn('[yt-dlp] Error al actualizar:', err.message); }
     schedule(everyHours * 3600 * 1000);
   }
   schedule(5_000); // deja arrancar el bot primero
