@@ -5,6 +5,7 @@ const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 
 const YT_URL_REGEX   = /^(https?:\/\/)?((www|m|music)\.)?(youtube\.com|youtu\.be)\/.+/;
 const PLAYLIST_REGEX = /[?&]list=([a-zA-Z0-9_-]+)/;
+const VIDEO_ID       = /^[A-Za-z0-9_-]{11}$/;
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -23,7 +24,8 @@ function thumbFor(id, thumb) {
 /** Convierte una línea "id\ttitle\tduration\tthumbnail" de yt-dlp --print en un track. */
 function lineToTrack(line) {
   const [id, title, dur, thumb] = line.split('\t');
-  if (!id || id === 'NA') return null;
+  // Las búsquedas también devuelven canales (UC…) y playlists: solo vídeos.
+  if (!VIDEO_ID.test(id ?? '')) return null;
   return {
     title:     title && title !== 'NA' ? title : 'Unknown',
     url:       `https://www.youtube.com/watch?v=${id}`,
@@ -72,7 +74,7 @@ function shuffle(arr) {
 
 async function resolveTrack(query) {
   const isUrl  = YT_URL_REGEX.test(query) && !PLAYLIST_REGEX.test(query);
-  const target = isUrl ? query : `ytsearch1:${query}`;
+  const target = isUrl ? query : `ytsearch5:${query}`; // varios: el primero puede ser un canal
   const lines  = await runYtdlp([
     '--no-playlist', '--flat-playlist', '--no-warnings',
     '--print', PRINT_FMT,
