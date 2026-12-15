@@ -4,7 +4,7 @@
 // prefijo (!play) y para la barra (/play). Para la barra, `toArgs` convierte
 // las opciones de Discord en la misma lista de argumentos que da el prefijo.
 
-const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType, ChannelType } = require('discord.js');
 const c = require('./commands');
 const { handleFreeGames, handleDeals } = require('./games');
 const { FILTERS } = require('./filters');
@@ -122,6 +122,31 @@ const COMMAND_DEFS = [
   { name: 'help', run: c.help, description: 'Everything Ayame can do' },
   { name: 'freegames', run: handleFreeGames, description: 'Free games on Epic and more' },
   { name: 'deals', run: handleDeals, description: 'Top 10 game deals right now' },
+  {
+    name: 'alerts', run: c.alerts,
+    description: 'Auto-post free Epic games and good deals (admins)',
+    admin: true,
+    options: b => b
+      .addSubcommand(sc => sc.setName('status').setDescription('Current alert settings'))
+      .addSubcommand(sc => sc.setName('channel').setDescription('Channel for the alerts')
+        .addChannelOption(o => o.setName('channel').setDescription('Text channel').setRequired(true)
+          .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)))
+      .addSubcommand(sc => sc.setName('off').setDescription('Turn all alerts off'))
+      .addSubcommand(sc => sc.setName('freegames').setDescription('Free Epic games on or off')
+        .addBooleanOption(o => o.setName('enabled').setDescription('On or off').setRequired(true)))
+      .addSubcommand(sc => sc.setName('deals').setDescription('Good deals on or off')
+        .addBooleanOption(o => o.setName('enabled').setDescription('On or off').setRequired(true)))
+      .addSubcommand(sc => sc.setName('discount').setDescription('Minimum discount for deals')
+        .addIntegerOption(o => o.setName('percent').setDescription('50 to 95').setRequired(true).setMinValue(50).setMaxValue(95)))
+      .addSubcommand(sc => sc.setName('now').setDescription('Check the stores right now')),
+    toArgs: i => {
+      const sub = i.options.getSubcommand();
+      if (sub === 'channel') return [sub, i.options.getChannel('channel').id];
+      if (sub === 'freegames' || sub === 'deals') return [sub, i.options.getBoolean('enabled') ? 'on' : 'off'];
+      if (sub === 'discount') return [sub, String(i.options.getInteger('percent'))];
+      return [sub];
+    },
+  },
   {
     name: 'prefix', run: c.prefixCmd,
     description: 'Show or change the command prefix (admins)',

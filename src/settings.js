@@ -13,6 +13,10 @@ const DEFAULTS = Object.freeze({
   voteSkip: true,          // con 3 o más oyentes, !skip pide votos
   volume:   100,           // volumen por defecto (%)
   autoplay: false,         // al acabar la cola, seguir con canciones parecidas
+  alertsChannelId: null,   // canal de avisos (null = sin avisos)
+  alertFreeGames:  true,   // juegos gratis de Epic
+  alertDeals:      false,  // ofertas de CheapShark
+  dealsMinDiscount: 75,    // % mínimo de descuento para avisar
 });
 
 const guildSettings = new GuildSettings(config.dataDir, DEFAULTS);

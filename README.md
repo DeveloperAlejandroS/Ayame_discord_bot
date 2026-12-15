@@ -78,6 +78,12 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 | `!prefix [nuevo]` | Muestra o cambia el prefijo (1 a 5 caracteres) |
 | `!dj [@rol \| off]` | Rol DJ. Con rol, stop, volumen, seek, mover, borrar, loop, shuffle y pausa quedan para DJs y admins. Quien pidió una canción puede quitarla o hacer seek/replay en ella, y quien está solo con el bot puede usarlo todo |
 | `!voteskip [on \| off]` | Activa o desactiva la votación para saltar (activada por defecto) |
+| `!alerts` | Avisos automáticos en un canal: `channel #canal`, `off`, `freegames on\|off`, `deals on\|off`, `discount <50-95>`, `now` |
+
+**Avisos de juegos:** con `!alerts channel #canal`, el bot revisa cada 3 horas (`ALERTS_EVERY_HOURS`)
+los juegos gratis de Epic y, si activas `deals`, las ofertas de CheapShark con buena nota en Steam y
+al menos el descuento elegido (75 % por defecto). Solo publica lo nuevo: lo ya avisado se recuerda
+45 días en `data/alerts.json`.
 
 Para controlar la música hay que estar en el mismo canal de voz que el bot.
 Si nadie añade canciones en 3 minutos (`IDLE_TIMEOUT_MIN`), el bot sale del canal.
@@ -133,6 +139,7 @@ src/
 ├── lyrics.js      ← letras con LRCLIB
 ├── queueStore.js  ← cola guardada en data/queues/
 ├── playlists.js   ← playlists personales en data/playlists.json
+├── alerts.js      ← avisos automáticos de juegos gratis y ofertas
 ├── config.js      ← configuración central (lee .env, con valores por defecto)
 ├── logger.js      ← logs con niveles y copia diaria en logs/
 ├── store.js       ← ajustes por servidor en data/guilds.json

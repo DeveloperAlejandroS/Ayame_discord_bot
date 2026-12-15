@@ -56,8 +56,9 @@ async function fetchEpicFreeGames() {
     // Currently free
     const currentOffers = promos.promotionalOffers?.[0]?.promotionalOffers ?? [];
     if (currentOffers.some(o => o.discountSetting?.discountPercentage === 0)) {
-      const end = currentOffers[0]?.endDate ? new Date(currentOffers[0].endDate).toLocaleDateString() : '?';
-      now.push({ title, storeUrl, thumb, origPrice, end });
+      const endDate = currentOffers[0]?.endDate ?? null;
+      const end = endDate ? new Date(endDate).toLocaleDateString() : '?';
+      now.push({ id: game.id ?? title, title, storeUrl, thumb, origPrice, end, endDate });
     }
 
     // Upcoming free
@@ -76,6 +77,11 @@ async function fetchEpicFreeGames() {
 async function fetchCheapSharkFree() {
   // storeID 1 = Steam, 25 = Epic, 11 = Humble, 6 = GOG
   return fetchJson('https://www.cheapshark.com/api/1.0/deals?upperPrice=0&pageSize=10&sortBy=recent', 'CheapShark');
+}
+
+/** Ofertas para los avisos: buenas notas en Steam, ordenadas por "Deal Rating". */
+async function fetchAlertDeals() {
+  return fetchJson('https://www.cheapshark.com/api/1.0/deals?pageSize=60&sortBy=Deal%20Rating&onSale=1&steamRating=75&lowerPrice=0.5', 'CheapShark');
 }
 
 async function fetchCheapSharkDeals() {
@@ -220,4 +226,7 @@ async function handleDeals(message) {
   }
 }
 
-module.exports = { handleFreeGames, handleDeals };
+module.exports = {
+  handleFreeGames, handleDeals,
+  fetchEpicFreeGames, fetchAlertDeals, STORE_NAMES, COLORS: COLORS, discountBar,
+};

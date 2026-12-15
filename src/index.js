@@ -41,6 +41,7 @@ const { guildSettings, queueStore, playlists } = require('./settings');
 const { startApi }         = require('./api');
 const bus                  = require('./bus');
 const { FILTERS, getFilter } = require('./filters');
+const { Alerts, setAlerts } = require('./alerts');
 const { YTDLP }            = require('./ytdlp');
 const { getVersion, startAutoUpdate } = require('./ytdlpUpdater');
 const { version: VERSION } = require('../package.json');
@@ -87,6 +88,10 @@ client.once(Events.ClientReady, async () => {
     for (const guild of client.guilds.cache.values()) await registerGuildCommands(guild);
   }
   await restoreSavedQueues();
+
+  const alerts = new Alerts({ client, settings: guildSettings, dataDir: config.dataDir });
+  setAlerts(alerts);
+  alerts.start(config.alertsEveryHours);
 });
 
 // ── Cola guardada ─────────────────────────────────────────────────────────────

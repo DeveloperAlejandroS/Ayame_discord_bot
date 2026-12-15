@@ -17,6 +17,7 @@ const { guildSettings, queueStore, playlists } = require('./settings');
 const { PlaylistError }                       = require('./playlists');
 const { FILTERS, getFilter }                  = require('./filters');
 const { findLyrics, splitLyrics }             = require('./lyrics');
+const { getAlerts }                           = require('./alerts');
 const { isAdmin, isDJ, canControl, listenersOf, votesNeeded } = require('./permissions');
 const { parseSeek, formatClock }              = require('./timeutil');
 
@@ -787,6 +788,72 @@ async function playlist(message, args) {
   }
 }
 
+// ── !alerts ───────────────────────────────────────────────────────────────────
+
+function alertsStatus(cfg) {
+  const p = cfg.prefix;
+  const where = cfg.alertsChannelId ? `<#${cfg.alertsChannelId}>` : '*off*';
+  return [
+    `📢 Channel: ${where}`,
+    `🎁 Free Epic games: **${cfg.alertFreeGames ? 'ON' : 'OFF'}**`,
+    `🔥 Deals: **${cfg.alertDeals ? 'ON' : 'OFF'}** (−${cfg.dealsMinDiscount}% or more)`,
+    '',
+    `\`${p}alerts channel #channel\` · \`${p}alerts off\``,
+    `\`${p}alerts freegames on|off\` · \`${p}alerts deals on|off\``,
+    `\`${p}alerts discount <50-95>\` · \`${p}alerts now\``,
+  ].join('\n');
+}
+
+async function alerts(message, args) {
+  const cfg = guildSettings.get(message.guildId);
+  const sub = (args[0] ?? '').toLowerCase();
+  if (!sub || sub === 'status') return message.reply({ embeds: [infoEmbed('📢 Game Alerts', alertsStatus(cfg))] });
+  if (!isAdmin(message.member)) return message.reply({ embeds: [ADMIN_ONLY] });
+  const onOff = v => (/^(on|si|sí|yes|true|1)$/i.test(v ?? '') ? true : /^(off|no|false|0)$/i.test(v ?? '') ? false : null);
+  const saved = patch => {
+    const next = guildSettings.set(message.guildId, patch);
+    return message.reply({ embeds: [infoEmbed('📢 Game Alerts Updated~!', alertsStatus(next), 'success')] });
+  };
+
+  switch (sub) {
+    case 'channel': {
+      const id = message.mentions?.channels?.first?.()?.id ?? (String(args[1] ?? '').replace(/\D/g, '') || message.channel?.id);
+      const ch = id && message.guild.channels.cache.get(id);
+      if (!ch?.isTextBased?.() || !ch.permissionsFor(message.guild.members.me)?.has(['ViewChannel', 'SendMessages', 'EmbedLinks'])) {
+        return message.reply({ embeds: [errorEmbed('Can\'t Post There', 'Pick a text channel where I can send messages and embeds~ 📢')] });
+      }
+      return saved({ alertsChannelId: ch.id });
+    }
+    case 'off':
+      return saved({ alertsChannelId: null });
+    case 'freegames':
+    case 'deals': {
+      const v = onOff(args[1]);
+      if (v === null) return message.reply({ embeds: [errorEmbed('On or Off?', `\`${cfg.prefix}alerts ${sub} on\` or \`off\`~`)] });
+      return saved(sub === 'deals' ? { alertDeals: v } : { alertFreeGames: v });
+    }
+    case 'discount': {
+      const n = Number.parseInt(args[1], 10);
+      if (!Number.isFinite(n) || n < 50 || n > 95) return message.reply({ embeds: [errorEmbed('Invalid Discount', 'Use a number from 50 to 95~')] });
+      return saved({ dealsMinDiscount: n });
+    }
+    case 'now': {
+      if (!cfg.alertsChannelId) return message.reply({ embeds: [errorEmbed('No Channel', `Set one first: \`${cfg.prefix}alerts channel #channel\``)] });
+      const a = getAlerts();
+      if (!a) return message.reply({ embeds: [errorEmbed('Not Ready', 'Give me a moment, I\'m still starting~')] });
+      const msg = await message.reply({ embeds: [infoEmbed('🔍 Checking the stores~!', 'One moment... 🎮')] });
+      const r = (await a.run({ guildIds: [message.guildId] }))[message.guildId];
+      const text = !r ? 'Nothing to check (alerts are off?)'
+        : r.error ? `Hmm~ ${r.error} 🥺`
+        : r.free || r.deals ? `Posted ${r.free} free game${r.free !== 1 ? 's' : ''} and ${r.deals} deal${r.deals !== 1 ? 's' : ''} in <#${cfg.alertsChannelId}>~ 🎉`
+        : 'Nothing new since the last check~ I\'ll keep watching! 👀';
+      return msg.edit({ embeds: [infoEmbed('📢 Game Alerts', text, r?.error ? 'error' : 'success')] });
+    }
+    default:
+      return message.reply({ embeds: [infoEmbed('📢 Game Alerts', alertsStatus(cfg))] });
+  }
+}
+
 // ── Ajustes del servidor: !prefix, !dj, !voteskip ─────────────────────────────
 
 const ADMIN_ONLY = errorEmbed('Admins Only', 'You need the **Manage Server** permission for that~! 🛡️');
@@ -879,6 +946,7 @@ function helpLines(page, p) {
     case 'games': return [
       c('freegames', 'free games on Epic, Steam & more'),
       c('deals', 'top 10 game deals right now'),
+      c('alerts', 'auto-post free Epic games and good deals in a channel (admins)'),
     ];
     case 'server': return [
       c('prefix [new]', 'show or change my prefix (admins)'),
@@ -932,6 +1000,6 @@ async function handleHelpButton(interaction) {
 module.exports = {
   play, skip, forceSkip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
-  lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist,
+  lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist, alerts,
   handleButton, handleHelpButton, helpEmbed, getQueue, allQueues, getLastTextChannelId,
 };

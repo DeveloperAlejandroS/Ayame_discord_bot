@@ -34,6 +34,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
     prefix:       (env.PREFIX || '!').trim() || '!',
     dataDir:      resolve(env.DATA_DIR, 'data'),
     slashCommands: bool(env.SLASH_COMMANDS, true),
+    alertsEveryHours: int(env.ALERTS_EVERY_HOURS, 3, { min: 1, max: 48 }),
     idleTimeoutMs: int(env.IDLE_TIMEOUT_MIN, 3, { min: 1, max: 120 }) * 60 * 1000,
 
     log: Object.freeze({
