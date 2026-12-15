@@ -53,6 +53,10 @@ function headerLines(headers = {}) {
  */
 // Volumen igualado: EBU R128 a -16 LUFS, en una pasada (sirve en directo).
 const NORMALIZE_AF = 'loudnorm=I=-16:TP=-1.5:LRA=11';
+// Alternativa ligera (AUDIO_NORMALIZE_MODE=light): ajusta la ganancia por tramos
+// de 150 ms mirando ~1 s alrededor. Mucha menos RAM y CPU que loudnorm.
+const NORMALIZE_LIGHT_AF = 'dynaudnorm=f=150:g=15:p=0.9:m=8';
+const normalizeFilter = () => (config.audio.normalizeMode === 'light' ? NORMALIZE_LIGHT_AF : NORMALIZE_AF);
 
 function ffmpegArgs({ seekSec = 0, filter = null, input = null, normalize = config.audio.normalize } = {}) {
   const args = [];
@@ -64,7 +68,7 @@ function ffmpegArgs({ seekSec = 0, filter = null, input = null, normalize = conf
   if (seekSec > 0) args.push('-ss', String(seekSec)); // con tubería, ffmpeg descarta hasta ahí
   args.push('-i', input?.url ? input.url : 'pipe:0', '-vn');
   const f = getFilter(filter);
-  const af = [f?.af, normalize ? NORMALIZE_AF : null].filter(Boolean).join(',');
+  const af = [f?.af, normalize ? normalizeFilter() : null].filter(Boolean).join(',');
   if (af) args.push('-af', af);
   args.push(
     '-f', 's16le', '-ar', '48000', '-ac', '2',

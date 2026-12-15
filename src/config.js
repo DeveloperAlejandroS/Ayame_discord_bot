@@ -59,6 +59,9 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
       directUrl: bool(env.AUDIO_DIRECT_URL, true),
       // iguala el volumen entre canciones (filtro loudnorm de ffmpeg)
       normalize: bool(env.AUDIO_NORMALIZE, true),
+      // cómo se iguala: 'loudnorm' (el de siempre, ~115 MB y ~2 % de CPU por
+      // canción) o 'light' (dynaudnorm: ~25 MB y casi nada de CPU; suena algo distinto)
+      normalizeMode: String(env.AUDIO_NORMALIZE_MODE ?? '').trim().toLowerCase() === 'light' ? 'light' : 'loudnorm',
       // salta las partes sin música de los videoclips (SponsorBlock)
       sponsorBlock: bool(env.SPONSORBLOCK, true),
     }),
