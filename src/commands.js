@@ -909,7 +909,7 @@ async function lyrics(message, args) {
     for (const e of embeds.slice(1)) await message.channel.send({ embeds: [e] });
   } catch (err) {
     console.error('[lyrics]', err.message);
-    msg.edit({ embeds: [errorEmbed('Lyrics Error', 'Mou~ the lyrics service didn\'t answer 🥺 Try again later~')] }).catch(() => {});
+    msg.edit({ embeds: [errorEmbed('Lyrics Error', 'The lyrics service didn\'t answer~ fuē... 🥺 Try again later!')] }).catch(() => {});
   }
 }
 
@@ -1272,9 +1272,9 @@ function helpLines(page, p) {
       c('voteskip [on | off]', 'turn vote skip on or off (DJs)'),
     ];
     default: return [
-      'Hai~! Here\'s everything I can do for you! 💕',
+      'Konnakiri~! Yo dayo! 👹 Here\'s everything Yo can do for you, humans:',
       '',
-      `Use my prefix \`${p}\` or the slash commands: type \`/\` and pick me~ ✨`,
+      `Use my prefix \`${p}\` or the slash commands: type \`/\` and pick Yo~ 🍶`,
       '',
       '🎵 **Music** — play, skip, volume, seek...',
       '📋 **Queue** — see, move and clean up the queue',

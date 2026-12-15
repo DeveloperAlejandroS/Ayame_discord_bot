@@ -178,7 +178,7 @@ async function handleFreeGames(message) {
   } catch (err) {
     console.error('[freegames]', err.message);
     await loading.edit({
-      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch free games right now~ 🥺 Try again later!')],
+      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Fuē... Yo couldn\'t fetch free games right now 🥺 Try again later!')],
     }).catch(() => {});
   }
 }
@@ -226,7 +226,7 @@ async function handleDeals(message) {
   } catch (err) {
     console.error('[deals]', err.message);
     await loading.edit({
-      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Mou~! Couldn\'t fetch deals right now~ 🥺 Try again later!')],
+      embeds: [new EmbedBuilder().setColor(COLORS.error).setDescription('Fuē... Yo couldn\'t fetch deals right now 🥺 Try again later!')],
     }).catch(() => {});
   }
 }

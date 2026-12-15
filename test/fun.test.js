@@ -85,3 +85,11 @@ test('marcador ordenado con medallas', () => {
 test('ayuda: página de amigos', () => {
   assert.match(helpEmbed('fun', '!').toJSON().description, /!trivia/);
 });
+
+test('personalidad: saludo al mencionarla y temas con reacción propia', () => {
+  const { mentionReply, reply, COLORS } = require('../src/personality');
+  assert.match(mentionReply('why do you have horns?'), /humans/);
+  assert.match(mentionReply('quieres frijoles?'), /beans/);
+  assert.ok(reply('hello').length > 0);
+  assert.equal(COLORS.primary, 0xde3e28);
+});

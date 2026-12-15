@@ -31,7 +31,7 @@ logger = new Logger(config.log).install();
 
 const fs   = require('fs');
 const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
-const { setRandomStatus, NAME }       = require('./personality');
+const { setRandomStatus, NAME, mentionReply } = require('./personality');
 const {
   play, handleButton, handleHelpButton, handleSearchSelect, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
 } = require('./commands');
@@ -180,6 +180,12 @@ client.on(Events.MessageCreate, async (message) => {
   if (!message.guild) return;
   const { prefix } = guildSettings.get(message.guildId);
   if (!message.content.startsWith(prefix)) {
+    // @Ayame sin comando: saluda o reacciona al tema
+    if (client.user && message.mentions.users.has(client.user.id) && !message.mentions.everyone) {
+      const text = message.content.replace(/<@!?\d+>/g, ' ').trim();
+      if (text.length <= 200) message.reply({ content: mentionReply(text), allowedMentions: { repliedUser: false } }).catch(() => {});
+      return;
+    }
     handleTtsChannelMessage(message).catch(err => console.error('[TTS]', err.message));
     return;
   }
@@ -193,7 +199,7 @@ client.on(Events.MessageCreate, async (message) => {
     await handler(message, args);
   } catch (err) {
     console.error(`[Command: ${rawCmd}]`, err.message);
-    message.reply({ content: 'Kyaa~! Something went wrong~ 🥺' }).catch(() => {});
+    message.reply({ content: 'Dododododo... something went wrong 🥺' }).catch(() => {});
   }
 });
 
@@ -218,7 +224,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     }
   } catch (err) {
     console.error(`[Interaction: ${interaction.commandName ?? interaction.customId}]`, err.message);
-    const payload = { content: 'Kyaa~! Something went wrong~ 🥺', flags: MessageFlags.Ephemeral };
+    const payload = { content: 'Dododododo... something went wrong 🥺', flags: MessageFlags.Ephemeral };
     const send = interaction.deferred || interaction.replied
       ? interaction.followUp(payload)
       : interaction.reply(payload);

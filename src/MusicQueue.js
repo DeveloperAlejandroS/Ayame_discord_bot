@@ -18,6 +18,7 @@ const bus = require('./bus');
 const { getFilter } = require('./filters');
 const { resolveRelated } = require('./resolver');
 const sponsorBlock = require('./sponsorblock');
+const { reply } = require('./personality');
 const { StreamUrlCache, isPermanentError, failureReason, waitMsFor } = require('./streamUrl');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -241,13 +242,13 @@ function createTrackStream(url, opts = {}, { cache = streamUrls, direct = config
 
 function friendlyError(rawErr) {
   if (rawErr.includes('Sign in to confirm your age'))
-    return 'Mou~! That video is age-restricted and I can\'t play it~ 🥺 Skipping!';
+    return 'That video is age-restricted, Yo can\'t play it~ 🥺 Skipping!';
   if (rawErr.includes('Private video'))
-    return 'Kyaa~! That video is private, I can\'t access it~ 🔒 Skipping!';
+    return 'That video is private~ 🔒 Even an oni can\'t get in. Skipping!';
   if (/video (is )?unavailable/i.test(rawErr))
-    return 'Mou~! That video is unavailable~ 🌍 Skipping!';
+    return 'That video is unavailable~ docchi docchi? 🌍 Skipping!';
   if (rawErr.includes('This live event will begin'))
-    return 'Uwaa~! That\'s a future live stream, it hasn\'t started yet~ ⏰ Skipping!';
+    return 'That live stream hasn\'t started yet~ ⏰ Skipping!';
   if (rawErr.includes('yt-dlp not found'))
     return 'Gomen~! yt-dlp no está instalado en el servidor, no puedo reproducir nada 🥺';
   if (rawErr.includes('is not a valid URL'))
@@ -507,7 +508,7 @@ class MusicQueue extends EventEmitter {
     if (this.stay247) return; // modo 24/7: se queda en el canal
     this._idleTimer = setTimeout(() => {
       if (this.player.state.status === AudioPlayerStatus.Idle) {
-        this._send('Mou~... nobody is listening... I\'ll see you later~! 🌸👋');
+        this._send(reply('idleLeave'));
         this.destroy();
       }
     }, IDLE_TIMEOUT_MS);
