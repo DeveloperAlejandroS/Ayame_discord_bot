@@ -14,6 +14,8 @@ const { EventEmitter } = require('events');
 const { YTDLP, YTDLP_BASE_ARGS, killYtdlp } = require('./ytdlp');
 const { config } = require('./config');
 const bus = require('./bus');
+const { getFilter } = require('./filters');
+const { resolveRelated } = require('./resolver');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -27,13 +29,15 @@ function silentKill(proc, kill = p => p.kill('SIGKILL')) {
 /**
  * Argumentos de ffmpeg. Sale PCM crudo: el volumen se aplica después, al
  * vuelo, sin reabrir la canción.
- * @param {{ seekSec?: number }} opts
+ * @param {{ seekSec?: number, filter?: string|null }} opts
  */
-function ffmpegArgs({ seekSec = 0 } = {}) {
+function ffmpegArgs({ seekSec = 0, filter = null } = {}) {
   const args = [];
   if (seekSec > 0) args.push('-ss', String(seekSec)); // con entrada por tubería, ffmpeg descarta hasta ahí
+  args.push('-i', 'pipe:0', '-vn');
+  const f = getFilter(filter);
+  if (f) args.push('-af', f.af);
   args.push(
-    '-i', 'pipe:0', '-vn',
     '-f', 's16le', '-ar', '48000', '-ac', '2',
     '-loglevel', 'error', 'pipe:1',
   );
@@ -153,6 +157,10 @@ class MusicQueue extends EventEmitter {
     this.skipVotes      = new Set();
     this._restartSeq    = 0;    // invalida reinicios viejos (seek tras seek)
     this._pending       = null; // reinicio preparado mientras está en pausa
+    this.filter         = null; // nombre del filtro de audio (filters.js)
+    this.autoplay       = false;
+    this.history        = [];   // URLs recientes, para que el autoplay no repita
+    this._startAtSec    = 0;    // la siguiente pista empieza aquí (cola recuperada)
 
     this.player.on(AudioPlayerStatus.Idle,    () => this._onIdle());
     this.player.on(AudioPlayerStatus.Playing, () => this._clearIdleTimer());
@@ -180,6 +188,8 @@ class MusicQueue extends EventEmitter {
       paused:         this.isPaused(),
       looping:        this.looping,
       volume:         this.volume,
+      filter:         this.filter,
+      autoplay:       this.autoplay,
       positionSec:    Math.floor(this.positionSec),
       total:          this.tracks.length,
       tracks:         this.tracks.slice(0, REPORT_QUEUE_SIZE).map(pick),
@@ -278,11 +288,73 @@ class MusicQueue extends EventEmitter {
       return;
     }
 
+    if (!this.tracks.length && !this.looping && this.autoplay && this.current && !this._skipRequested) {
+      this._autoplayNext(this.current);
+      return;
+    }
+
     this._playNext();
 
     // El temporizador de inactividad se arma DESPUÉS de intentar la siguiente
     // pista (antes _playNext lo cancelaba nada más crearlo y nunca saltaba).
     if (!this.current) this._armIdleTimer();
+  }
+
+  /** Cola vacía con autoplay: busca una canción parecida y la pone. */
+  async _autoplayNext(seed) {
+    let track = null;
+    try {
+      track = await resolveRelated(seed, this.history);
+    } catch (err) {
+      console.error('[Autoplay]', err.message);
+    }
+    // Mientras se buscaba pudo pasar de todo (otro !play, stop...).
+    if (this._destroyed || this.current !== seed || this.player.state.status !== AudioPlayerStatus.Idle) return;
+    if (track) {
+      track.requester = 'Autoplay 📻';
+      this.tracks.push(track);
+      console.log('[Autoplay]', track.title);
+    }
+    this._playNext();
+    if (!this.current) this._armIdleTimer();
+  }
+
+  /** Cambia el filtro de audio (null = sin filtro) y reabre donde iba. */
+  setFilter(name) {
+    const position = this.positionSec; // con la velocidad del filtro anterior
+    this.filter = getFilter(name) ? name : null;
+    if (this.current) this.restartAt(position);
+    return this.filter;
+  }
+
+  /** Estado completo para guardarlo y recuperarlo tras un reinicio. */
+  persistState() {
+    const strip = t => t && (({ title, url, duration, durationSec, thumbnail, requester, requesterId }) =>
+      ({ title, url, duration, durationSec, thumbnail, requester, requesterId }))(t);
+    return {
+      guildId:        this.guildId,
+      voiceChannelId: this.voiceChannelId,
+      textChannelId:  this.textChannel?.id ?? null,
+      current:        strip(this.current),
+      positionSec:    Math.floor(this.positionSec),
+      tracks:         this.tracks.map(strip),
+      volume:         this.volume,
+      looping:        this.looping,
+      filter:         this.filter,
+      savedAt:        new Date().toISOString(),
+    };
+  }
+
+  /** Arranca una cola recuperada: la pista actual empieza donde se quedó. */
+  async restore(state) {
+    this.volume  = state.volume ?? this.volume;
+    this.looping = !!state.looping;
+    this.filter  = getFilter(state.filter) ? state.filter : null;
+    const list = [state.current, ...(state.tracks ?? [])].filter(Boolean);
+    if (!list.length) return false;
+    this._startAtSec = state.current ? Math.max(0, (state.positionSec ?? 0) - 2) : 0;
+    await this.enqueueMany(list);
+    return true;
   }
 
   _armIdleTimer() {
@@ -319,9 +391,12 @@ class MusicQueue extends EventEmitter {
 
     try {
       console.log('[Stream]', this.current.title);
-      this._offsetMs = 0;
+      const startAt = this._startAtSec;
+      this._startAtSec = 0;
+      this._offsetMs = startAt * 1000;
       this.skipVotes.clear();
-      const { stream, kill, getYtdlpError } = createYtdlpStream(this.current.url);
+      this.history = [...this.history.filter(u => u !== this.current.url), this.current.url].slice(-50);
+      const { stream, kill, getYtdlpError } = createYtdlpStream(this.current.url, { seekSec: startAt, filter: this.filter });
       this._killStream = kill;
       this._getError   = getYtdlpError;
       this._resource   = makeResource(stream, this.volume);
@@ -341,7 +416,8 @@ class MusicQueue extends EventEmitter {
   get positionSec() {
     if (!this.current) return 0;
     if (this._pending) return this._pending.offsetMs / 1000;
-    return (this._offsetMs + (this._resource?.playbackDuration ?? 0)) / 1000;
+    const speed = getFilter(this.filter)?.speed ?? 1;
+    return (this._offsetMs + (this._resource?.playbackDuration ?? 0) * speed) / 1000;
   }
 
   /**
@@ -355,7 +431,7 @@ class MusicQueue extends EventEmitter {
     const seq = ++this._restartSeq;
     const track = this.current;
     const seekSec = Math.max(0, Math.floor(seconds));
-    const { stream, kill, getYtdlpError } = createYtdlpStream(track.url, { seekSec });
+    const { stream, kill, getYtdlpError } = createYtdlpStream(track.url, { seekSec, filter: this.filter });
     const next = { resource: makeResource(stream, this.volume), kill, getYtdlpError, offsetMs: seekSec * 1000 };
     console.log(`[Queue] Preparando ${seekSec}s: ${track.title}`);
 

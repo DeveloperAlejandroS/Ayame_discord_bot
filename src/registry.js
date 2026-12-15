@@ -7,6 +7,7 @@
 const { SlashCommandBuilder, PermissionFlagsBits, InteractionContextType } = require('discord.js');
 const c = require('./commands');
 const { handleFreeGames, handleDeals } = require('./games');
+const { FILTERS } = require('./filters');
 
 const str  = (i, n) => i.options.getString(n) ?? undefined;
 const int  = (i, n) => i.options.getInteger(n) ?? undefined;
@@ -69,6 +70,55 @@ const COMMAND_DEFS = [
     toArgs: i => defined(int(i, 'from'), int(i, 'to')),
   },
   { name: 'clear', run: c.clear, description: 'Empty the queue (keeps the current song)' },
+  {
+    name: 'lyrics', run: c.lyrics,
+    description: 'Lyrics of the current song (or another)',
+    options: b => b.addStringOption(o => o.setName('song').setDescription('Artist - song (empty = current song)').setMaxLength(200)),
+    toArgs: i => defined(str(i, 'song')),
+  },
+  {
+    name: 'filter', run: c.filter,
+    description: 'Audio filters: bassboost, nightcore, vaporwave, 8D...',
+    options: b => b.addStringOption(o => o.setName('name').setDescription('Filter (or off)').addChoices(
+      ...Object.entries(FILTERS).map(([id, f]) => ({ name: `${f.emoji} ${f.label}`, value: id })),
+      { name: '❌ Off', value: 'off' },
+    )),
+    toArgs: i => defined(str(i, 'name')),
+  },
+  {
+    name: 'autoplay', run: c.autoplay,
+    description: 'Keep playing similar songs when the queue ends',
+    options: b => b.addBooleanOption(o => o.setName('enabled').setDescription('On or off')),
+    toArgs: i => {
+      const v = i.options.getBoolean('enabled');
+      return v === null ? [] : [v ? 'on' : 'off'];
+    },
+  },
+  { name: 'restore', run: c.restoreQueue, description: 'Bring back the queue from before a restart' },
+  {
+    name: 'playlist', aliases: ['pl'], run: c.playlist,
+    description: 'Your own playlists',
+    options: b => {
+      const name = o => o.setName('name').setDescription('Playlist name').setRequired(true).setMaxLength(32).setAutocomplete(true);
+      return b
+        .addSubcommand(sc => sc.setName('list').setDescription('Your playlists'))
+        .addSubcommand(sc => sc.setName('show').setDescription('Songs in a playlist').addStringOption(name))
+        .addSubcommand(sc => sc.setName('save').setDescription('Save the current song + queue').addStringOption(name))
+        .addSubcommand(sc => sc.setName('add').setDescription('Add the current song').addStringOption(name))
+        .addSubcommand(sc => sc.setName('load').setDescription('Play a playlist').addStringOption(name)
+          .addBooleanOption(o => o.setName('shuffle').setDescription('Shuffle it')))
+        .addSubcommand(sc => sc.setName('remove').setDescription('Remove a song').addStringOption(name)
+          .addIntegerOption(o => o.setName('position').setDescription('Song number').setRequired(true).setMinValue(1)))
+        .addSubcommand(sc => sc.setName('delete').setDescription('Delete a playlist').addStringOption(name));
+    },
+    toArgs: i => {
+      const sub = i.options.getSubcommand();
+      const name = i.options.getString('name') ?? '';
+      const extra = sub === 'load' && i.options.getBoolean('shuffle') ? ['shuffle']
+        : sub === 'remove' ? [String(i.options.getInteger('position'))] : [];
+      return [sub, ...name.split(/\s+/).filter(Boolean), ...extra];
+    },
+  },
   { name: 'help', run: c.help, description: 'Everything Ayame can do' },
   { name: 'freegames', run: handleFreeGames, description: 'Free games on Epic and more' },
   { name: 'deals', run: handleDeals, description: 'Top 10 game deals right now' },

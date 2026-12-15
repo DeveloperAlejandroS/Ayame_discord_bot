@@ -62,6 +62,11 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 | `!shuffle` | Mezcla la cola |
 | `!loop` | Repite la canción actual |
 | `!np` | Canción actual con botones |
+| `!filter [nombre \| off]` | Filtros de audio: `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft` |
+| `!autoplay [on \| off]` | Al acabar la cola, sigue con canciones parecidas (Mix de YouTube). Se guarda por servidor |
+| `!lyrics [canción]` | Letra de la canción actual o de otra ([LRCLIB](https://lrclib.net)) |
+| `!restore` | Recupera la cola de antes de un reinicio (hasta 24 h) |
+| `!playlist list \| show \| save \| add \| load \| remove \| delete` (`!pl`) | Playlists personales: son tuyas y sirven en cualquier servidor (máx. 25, de 500 canciones) |
 | `!freegames` | Juegos gratis (Epic, Steam y más) |
 | `!deals` | Las 10 mejores ofertas (CheapShark) |
 | `!help` | Ayuda |
@@ -76,8 +81,12 @@ registran en cada servidor al arrancar el bot (se desactivan con `SLASH_COMMANDS
 
 Para controlar la música hay que estar en el mismo canal de voz que el bot.
 Si nadie añade canciones en 3 minutos (`IDLE_TIMEOUT_MIN`), el bot sale del canal.
-El volumen y el seek vuelven a abrir la canción en el punto donde iba, así que hay un corte de
-uno o dos segundos. En vídeos muy largos, un seek lejano tarda más porque hay que descargar
+**Cola que se guarda:** la cola de cada servidor se guarda en `data/queues/`. Si el bot se reinicia
+(Stop/Start del launcher, un cuelgue...) y hay gente en el canal de voz, retoma la canción donde
+iba; si no hay nadie, queda para `!restore`. Un `!stop` a propósito borra la cola guardada.
+
+El seek y los filtros vuelven a abrir la canción en el punto donde iba: la canción sigue sonando
+unos segundos hasta que el punto nuevo está listo. El volumen cambia al instante. En vídeos muy largos, un seek lejano tarda más porque hay que descargar
 hasta ese punto.
 
 ## Tests
@@ -101,6 +110,11 @@ GitHub Actions los ejecuta en cada push y PR, en Linux y Windows.
 | `!shuffle` | Mezcla la cola |
 | `!loop` | Repite la canción actual |
 | `!np` | Canción actual con botones |
+| `!filter [nombre \| off]` | Filtros de audio: `bassboost`, `nightcore`, `vaporwave`, `8d`, `karaoke`, `treble`, `soft` |
+| `!autoplay [on \| off]` | Al acabar la cola, sigue con canciones parecidas (Mix de YouTube). Se guarda por servidor |
+| `!lyrics [canción]` | Letra de la canción actual o de otra ([LRCLIB](https://lrclib.net)) |
+| `!restore` | Recupera la cola de antes de un reinicio (hasta 24 h) |
+| `!playlist list \| show \| save \| add \| load \| remove \| delete` (`!pl`) | Playlists personales: son tuyas y sirven en cualquier servidor (máx. 25, de 500 canciones) |
 | `!freegames` | Juegos gratis (Epic, Steam y más) |
 | `!deals` | Las 10 mejores ofertas (CheapShark) |
 | `!help` | Ayuda |
@@ -115,6 +129,10 @@ src/
 ├── index.js       ← arranque, router de comandos y peticiones del launcher
 ├── registry.js    ← lista única de comandos (prefijo y barra)
 ├── slash.js       ← comandos con barra: registro, ejecución y autocompletado
+├── filters.js     ← filtros de audio (ffmpeg)
+├── lyrics.js      ← letras con LRCLIB
+├── queueStore.js  ← cola guardada en data/queues/
+├── playlists.js   ← playlists personales en data/playlists.json
 ├── config.js      ← configuración central (lee .env, con valores por defecto)
 ├── logger.js      ← logs con niveles y copia diaria en logs/
 ├── store.js       ← ajustes por servidor en data/guilds.json
@@ -146,7 +164,7 @@ piden la cabecera `Authorization: Bearer <token>`.
 | `GET /health` | Versión, sesión, servidores, versión de yt-dlp |
 | `GET /status` | Colas por servidor (canción actual, pausa, loop, siguientes 50) |
 | `POST /play` | `{ "query": "...", "guildId"?: "..." }` reproduce o añade a la cola |
-| `POST /control` | `{ "action": "skip" \| "stop" \| "pause" \| "resume" \| "replay" \| "clear", "guildId"?: "..." }`, y también `volume` (`value`), `seek` (`seconds`), `remove` (`index`), `move` (`from`, `to`) |
+| `POST /control` | `{ "action": "skip" \| "stop" \| "pause" \| "resume" \| "replay" \| "clear", "guildId"?: "..." }`, y también `volume` (`value`), `seek` (`seconds`), `remove` (`index`), `move` (`from`, `to`), `filter` (`name` o `null`), `autoplay` (`enabled`) |
 | `GET /events` | Eventos en vivo (Server-Sent Events): `hello`, `track`, `queue`, `idle`, `skip`, `state`, `log`. Acepta `?token=` |
 
 Ejemplo en PowerShell:

@@ -33,13 +33,14 @@ const fs   = require('fs');
 const { Client, GatewayIntentBits, Events, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { setRandomStatus, NAME }       = require('./personality');
 const {
-  play, handleButton, handleHelpButton, getQueue, allQueues, getLastTextChannelId,
+  play, handleButton, handleHelpButton, getQueue, allQueues, getLastTextChannelId, startRestoredQueue,
 } = require('./commands');
 const { PREFIX_COMMANDS: COMMANDS } = require('./registry');
 const { registerGuildCommands, runSlashCommand, handleAutocomplete } = require('./slash');
-const { guildSettings }    = require('./settings');
+const { guildSettings, queueStore, playlists } = require('./settings');
 const { startApi }         = require('./api');
 const bus                  = require('./bus');
+const { FILTERS, getFilter } = require('./filters');
 const { YTDLP }            = require('./ytdlp');
 const { getVersion, startAutoUpdate } = require('./ytdlpUpdater');
 const { version: VERSION } = require('../package.json');
@@ -85,7 +86,51 @@ client.once(Events.ClientReady, async () => {
   if (config.slashCommands) {
     for (const guild of client.guilds.cache.values()) await registerGuildCommands(guild);
   }
+  await restoreSavedQueues();
 });
+
+// ── Cola guardada ─────────────────────────────────────────────────────────────
+// Cada cambio de cola se guarda en data/queues/. Al arrancar, si en el canal de
+// voz de una cola guardada hay gente, se retoma sola; si no, queda para !restore.
+
+let persistEnabled = true;
+const persistSoon = ({ guildId }) => {
+  if (!persistEnabled || !guildId) return;
+  queueStore.saveSoon(guildId, () => getQueue(guildId)?.persistState());
+};
+for (const ev of ['queue', 'track', 'state', 'idle']) bus.on(ev, persistSoon);
+// La posición también cambia sin eventos: se guarda cada 15 s mientras suena.
+setInterval(() => {
+  for (const q of allQueues()) if (q.current) persistSoon({ guildId: q.guildId });
+}, 15_000).unref();
+
+async function restoreSavedQueues() {
+  for (const guildId of queueStore.list()) {
+    const saved = queueStore.load(guildId);
+    const guild = client.guilds.cache.get(guildId);
+    if (!saved || !guild) { if (!saved) queueStore.remove(guildId); continue; }
+    if (getQueue(guildId)) continue;
+    const voiceChannel = guild.channels.cache.get(saved.voiceChannelId);
+    const textChannel  = guild.channels.cache.get(saved.textChannelId);
+    const listeners = voiceChannel?.members?.filter(m => !m.user.bot).size ?? 0;
+    if (!listeners || !canSend(textChannel, guild.members.me)) {
+      console.log(`[Restore] Cola guardada en "${guild.name}" sin oyentes ahora; queda para !restore.`);
+      continue;
+    }
+    const fakeMsg = {
+      guildId, guild, channel: textChannel,
+      author: { username: 'Ayame', bot: true },
+      member: { voice: { channel: voiceChannel } },
+      reply:  (d) => textChannel.send(d),
+    };
+    try {
+      await startRestoredQueue(fakeMsg, voiceChannel, saved);
+      console.log(`[Restore] Cola recuperada en "${guild.name}" (${(saved.tracks?.length ?? 0) + (saved.current ? 1 : 0)} canciones).`);
+    } catch (err) {
+      console.error(`[Restore] "${guild.name}":`, err.message);
+    }
+  }
+}
 
 client.on(Events.GuildCreate, guild => {
   if (config.slashCommands) registerGuildCommands(guild);
@@ -285,6 +330,14 @@ const apiAdapter = {
       case 'move':
         if (!q.move(num(body.from), num(body.to))) return { ok: false, error: '"from"/"to" fuera de la cola.' };
         break;
+      case 'filter':
+        if (body.name != null && !getFilter(body.name)) return { ok: false, error: `"name" debe ser null o: ${Object.keys(FILTERS).join(', ')}.` };
+        q.setFilter(body.name ?? null);
+        break;
+      case 'autoplay':
+        q.autoplay = !!body.enabled;
+        guildSettings.set(q.guildId, { autoplay: q.autoplay });
+        break;
     }
     return { ok: true, guildId: q.guildId, state: q.snapshot() };
   },
@@ -310,10 +363,16 @@ function shutdown(signal) {
   if (shuttingDown) return; // npm puede reenviar la misma señal
   shuttingDown = true;
   console.log(`[Shutdown] ${signal} recibido, saliendo de los canales de voz...`);
+  // Se guarda la cola ANTES de pararla, para retomarla al volver a arrancar.
+  persistEnabled = false;
+  for (const q of allQueues()) {
+    try { queueStore.cancel(q.guildId); queueStore.save(q.persistState()); } catch (err) { console.error('[QueueStore]', err.message); }
+  }
   for (const guild of client.guilds.cache.values()) {
     try { getQueue(guild.id)?.stop(); } catch {}
   }
   try { guildSettings.flush(); } catch (err) { console.error('[Store]', err.message); }
+  try { playlists.flush(); } catch (err) { console.error('[Playlists]', err.message); }
   try { if (api) fs.rmSync(config.api.infoFile, { force: true }); } catch {}
   Promise.allSettled([api?.close(), client.destroy()])
     .finally(() => exitWithLogs(0));

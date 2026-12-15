@@ -7,6 +7,7 @@
 const { MessageFlags } = require('discord.js');
 const { BY_NAME, slashCommandData } = require('./registry');
 const { getQueue } = require('./commands');
+const { playlists } = require('./settings');
 const { searchTracks, YT_URL_REGEX } = require('./resolver');
 
 const DEFER_AFTER_MS     = 2000; // Discord da 3 s para la primera respuesta
@@ -131,6 +132,15 @@ function queueChoices(queue, typed) {
     .map(({ name, value }) => ({ name, value }));
 }
 
+/** Opciones para /playlist: las playlists de quien escribe. */
+function playlistChoices(lists, typed) {
+  const filter = String(typed ?? '').trim().toLowerCase();
+  return lists
+    .filter(l => !filter || l.name.toLowerCase().includes(filter))
+    .slice(0, 25)
+    .map(l => ({ name: truncate(`${l.name} (${l.count})`), value: l.name }));
+}
+
 function withTimeout(promise, ms, fallback) {
   return Promise.race([promise, new Promise(r => setTimeout(() => r(fallback), ms))]);
 }
@@ -141,6 +151,8 @@ async function handleAutocomplete(interaction) {
   try {
     if (interaction.commandName === 'play' && focused.name === 'query') {
       choices = await withTimeout(playChoices(String(focused.value)), AUTOCOMPLETE_MS, []);
+    } else if (interaction.commandName === 'playlist' && focused.name === 'name') {
+      choices = playlistChoices(playlists.list(interaction.user.id), focused.value);
     } else if (['remove', 'move'].includes(interaction.commandName)) {
       choices = queueChoices(getQueue(interaction.guildId), focused.value);
     }
@@ -153,5 +165,5 @@ async function handleAutocomplete(interaction) {
 module.exports = {
   registerGuildCommands, runSlashCommand, handleAutocomplete,
   // para tests
-  asMessage, playChoices, queueChoices, cachedSearch, truncate,
+  asMessage, playChoices, queueChoices, playlistChoices, cachedSearch, truncate,
 };

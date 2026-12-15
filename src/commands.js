@@ -13,7 +13,10 @@ const {
   playlistEmbed, queueEmbed, errorEmbed,
   infoEmbed, playerButtons, linkText,
 } = require('./ui');
-const { guildSettings }                       = require('./settings');
+const { guildSettings, queueStore, playlists } = require('./settings');
+const { PlaylistError }                       = require('./playlists');
+const { FILTERS, getFilter }                  = require('./filters');
+const { findLyrics, splitLyrics }             = require('./lyrics');
 const { isAdmin, isDJ, canControl, listenersOf, votesNeeded } = require('./permissions');
 const { parseSeek, formatClock }              = require('./timeutil');
 
@@ -120,7 +123,9 @@ async function ensureQueue(message, voiceChannel) {
   let queue = getQueue(message.guildId);
   if (!queue) {
     queue = new MusicQueue(message.channel, q => deleteQueue(message.guildId, q));
-    queue.volume = guildSettings.get(message.guildId).volume;
+    const settings = guildSettings.get(message.guildId);
+    queue.volume   = settings.volume;
+    queue.autoplay = settings.autoplay;
     queues.set(message.guildId, queue);
     try {
       await queue.connect(voiceChannel);
@@ -239,6 +244,7 @@ async function handleButton(interaction) {
       await clearPlayerMessage(interaction.channel, interaction.guildId);
       q.stop();
       deleteQueue(interaction.guildId, q);
+      queueStore.remove(interaction.guildId);
       await interaction.channel.send({ embeds: [infoEmbed('⏹️ Stopped~!', reply('stop'), 'error')] });
       break;
   }
@@ -388,6 +394,7 @@ async function stop(message) {
   await clearPlayerMessage(message.channel, message.guildId);
   q.stop();
   deleteQueue(message.guildId, q);
+  queueStore.remove(message.guildId); // parar a propósito = no recuperar esta cola
   return message.reply({ embeds: [infoEmbed('⏹️ Stopped~!', reply('stop'), 'error')] });
 }
 
@@ -574,6 +581,212 @@ function clear(message) {
   return message.reply({ embeds: [infoEmbed('🧹 Queue Cleared~!', `Removed ${count} song${count !== 1 ? 's' : ''}~ The current one keeps playing! 🎵`, 'warning')] });
 }
 
+// ── !lyrics ───────────────────────────────────────────────────────────────────
+
+async function lyrics(message, args) {
+  const q = getQueue(message.guildId);
+  const query = args.join(' ').trim() || q?.current?.title;
+  if (!query) {
+    const { prefix } = guildSettings.get(message.guildId);
+    return message.reply({ embeds: [errorEmbed('Which Song?', `Nothing is playing~ Try \`${prefix}lyrics <song name>\``)] });
+  }
+  const msg = await message.reply({ embeds: [infoEmbed('🔍 Looking for lyrics~!', `\`${linkText(query)}\`... 🎤`)] });
+  try {
+    const found = await findLyrics(query);
+    if (!found) {
+      return msg.edit({ embeds: [errorEmbed('No Lyrics', 'Gomen~ I couldn\'t find lyrics for that one 🥺 Try `lyrics <artist - song>`')] });
+    }
+    const chunks = splitLyrics(found.lyrics);
+    const shown = chunks.slice(0, 3);
+    const embeds = shown.map((text, i) => {
+      const e = new EmbedBuilder().setColor(COLORS.primary).setDescription(text);
+      if (i === 0) e.setAuthor({ name: `🎤 ${found.title} — ${found.artist}`.slice(0, 256) });
+      if (i === shown.length - 1) e.setFooter({ text: chunks.length > 3 ? 'Lyrics cut short (too long) · LRCLIB' : 'Lyrics from LRCLIB' });
+      return e;
+    });
+    await msg.edit({ embeds: [embeds[0]] });
+    for (const e of embeds.slice(1)) await message.channel.send({ embeds: [e] });
+  } catch (err) {
+    console.error('[lyrics]', err.message);
+    msg.edit({ embeds: [errorEmbed('Lyrics Error', 'Mou~ the lyrics service didn\'t answer 🥺 Try again later~')] }).catch(() => {});
+  }
+}
+
+// ── !filter ───────────────────────────────────────────────────────────────────
+
+function filterList(prefix) {
+  return Object.entries(FILTERS).map(([id, f]) => `${f.emoji} \`${prefix}filter ${id}\` — ${f.label}`).join('\n') +
+    `\n❌ \`${prefix}filter off\` — no filter`;
+}
+
+async function filter(message, args) {
+  const q = getQueue(message.guildId);
+  const { prefix } = guildSettings.get(message.guildId);
+  const name = (args[0] ?? '').toLowerCase();
+  if (!name) {
+    const active = getFilter(q?.filter);
+    return message.reply({ embeds: [infoEmbed('🎛️ Audio Filters', `Now: **${active ? `${active.emoji} ${active.label}` : 'none'}**\n\n${filterList(prefix)}`)] });
+  }
+  if (!q?.current) return message.reply({ embeds: [errorEmbed('Nothing Playing', 'Play something first, then add a filter~! 🎛️')] });
+  const deny = controlGuard(message.member, q, message.guild);
+  if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+  const off = /^(off|none|clear|reset)$/.test(name);
+  if (!off && !getFilter(name)) {
+    return message.reply({ embeds: [errorEmbed('Unknown Filter', filterList(prefix))] });
+  }
+  q.setFilter(off ? null : name);
+  const f = getFilter(q.filter);
+  await updatePlayerMessage(message.channel, q, message.guildId, q.isPaused());
+  return message.reply({ embeds: [infoEmbed(f ? `${f.emoji} ${f.label} ON~!` : '🎛️ Filter OFF', 'It\'ll kick in in a few seconds~ 🎶', 'success')] });
+}
+
+// ── !autoplay ─────────────────────────────────────────────────────────────────
+
+function autoplay(message, args) {
+  const settings = guildSettings.get(message.guildId);
+  const q = getQueue(message.guildId);
+  if (!args.length) {
+    return message.reply({ embeds: [infoEmbed('📻 Autoplay', settings.autoplay
+      ? 'ON: when the queue ends I keep playing similar songs~'
+      : `OFF: I stop when the queue ends. Turn it on with \`${settings.prefix}autoplay on\``)] });
+  }
+  const on = /^(on|si|sí|yes|true|1)$/i.test(args[0]);
+  const off = /^(off|no|false|0)$/i.test(args[0]);
+  if (!on && !off) return message.reply({ embeds: [errorEmbed('On or Off?', `\`${settings.prefix}autoplay on\` or \`${settings.prefix}autoplay off\`~`)] });
+  if (q) {
+    const deny = controlGuard(message.member, q, message.guild);
+    if (deny) return message.reply({ embeds: [denyEmbed(deny)] });
+    q.autoplay = on;
+  } else if (settings.djRoleId && !isDJ(message.member, settings)) {
+    return message.reply({ embeds: [errorEmbed('DJ Only', `Only DJs can do that~! 🎧 (rol <@&${settings.djRoleId}>)`)] });
+  }
+  guildSettings.set(message.guildId, { autoplay: on });
+  return message.reply({ embeds: [infoEmbed(`📻 Autoplay ${on ? 'ON' : 'OFF'}`, on ? 'When the queue ends I\'ll keep the music going~ 🎶' : 'I\'ll stop when the queue ends~', 'success')] });
+}
+
+// ── !restore ──────────────────────────────────────────────────────────────────
+
+async function restoreQueue(message) {
+  const saved = queueStore.load(message.guildId);
+  if (!saved) return message.reply({ embeds: [errorEmbed('Nothing Saved', 'There\'s no saved queue from the last 24 h~ 🥺')] });
+  const voiceChannel = message.member?.voice?.channel;
+  if (!voiceChannel) return message.reply({ embeds: [errorEmbed('Not in Voice', reply('noVoice'))] });
+  if (getQueue(message.guildId)?.current) {
+    return message.reply({ embeds: [errorEmbed('Already Playing', 'Stop the current music first if you want the old queue back~')] });
+  }
+  return startRestoredQueue(message, voiceChannel, saved);
+}
+
+/** Pone a sonar una cola guardada (lo usan !restore y el arranque del bot). */
+async function startRestoredQueue(message, voiceChannel, saved) {
+  lastTextChannels.set(message.guildId, message.channel.id);
+  const queue = await ensureQueue(message, voiceChannel);
+  await queue.restore(saved);
+  const total = (saved.current ? 1 : 0) + (saved.tracks?.length ?? 0);
+  await message.reply({ embeds: [infoEmbed('💾 Queue Restored~!', `Back where we left off: ${total} song${total !== 1 ? 's' : ''}~ 🌸`, 'success')] });
+  if (queue.current) await sendPlayerMessage(message.channel, queue, message.guildId);
+  return queue;
+}
+
+// ── !playlist ─────────────────────────────────────────────────────────────────
+
+function playlistHelp(p) {
+  return [
+    `\`${p}playlist list\` — your playlists`,
+    `\`${p}playlist show <name>\` — songs in a playlist`,
+    `\`${p}playlist save <name>\` — save the current song + queue`,
+    `\`${p}playlist add <name>\` — add the current song`,
+    `\`${p}playlist load <name> [shuffle]\` — play it`,
+    `\`${p}playlist remove <name> <n>\` — remove song #n`,
+    `\`${p}playlist delete <name>\` — delete it`,
+  ].join('\n');
+}
+
+async function playlist(message, args) {
+  const { prefix } = guildSettings.get(message.guildId);
+  const sub = (args[0] ?? 'list').toLowerCase();
+  const rest = args.slice(1);
+  const userId = message.author.id;
+  const ok = (title, text) => message.reply({ embeds: [infoEmbed(title, text, 'success')] });
+  const fail = (title, text) => message.reply({ embeds: [errorEmbed(title, text)] });
+
+  try {
+    switch (sub) {
+      case 'list': {
+        const lists = playlists.list(userId);
+        if (!lists.length) return message.reply({ embeds: [infoEmbed('🎶 Your Playlists', `You don't have any yet~\n\n${playlistHelp(prefix)}`)] });
+        return message.reply({ embeds: [infoEmbed('🎶 Your Playlists', lists.map(l => `• **${linkText(l.name)}** — ${l.count} song${l.count !== 1 ? 's' : ''}`).join('\n'))] });
+      }
+
+      case 'show': {
+        const pl = playlists.get(userId, rest.join(' '));
+        if (!pl) return fail('Not Found', 'You don\'t have a playlist with that name~');
+        const lines = pl.tracks.slice(0, 20).map((t, i) => `\`${i + 1}.\` [${linkText(t.title)}](${t.url}) \`${t.duration}\``);
+        if (pl.tracks.length > 20) lines.push(`*...and ${pl.tracks.length - 20} more~*`);
+        return message.reply({ embeds: [infoEmbed(`🎶 ${pl.name}`, lines.join('\n') || '*Empty~*')] });
+      }
+
+      case 'save': {
+        const q = getQueue(message.guildId);
+        const tracks = [q?.current, ...(q?.tracks ?? [])].filter(Boolean);
+        if (!tracks.length) return fail('Nothing to Save', 'Play some songs first, then save them~ 🎵');
+        const r = playlists.save(userId, rest.join(' '), tracks);
+        return ok('💾 Playlist Saved~!', `**${linkText(r.name)}** — ${r.count} songs${r.truncated ? ' (cut to the limit)' : ''} 🌸`);
+      }
+
+      case 'add': {
+        const current = getQueue(message.guildId)?.current;
+        if (!current) return fail('Nothing Playing', 'Play the song you want to add first~ 🎵');
+        const r = playlists.add(userId, rest.join(' '), [current]);
+        return ok('➕ Added~!', `[${linkText(current.title)}](${current.url}) → **${linkText(r.name)}** (${r.count} songs)`);
+      }
+
+      case 'load': {
+        const shuffleFlag = rest.at(-1)?.toLowerCase() === 'shuffle';
+        const name = (shuffleFlag ? rest.slice(0, -1) : rest).join(' ');
+        const pl = playlists.get(userId, name);
+        if (!pl) return fail('Not Found', 'You don\'t have a playlist with that name~');
+        if (!pl.tracks.length) return fail('Empty Playlist', 'That playlist has no songs~');
+        const voiceChannel = message.member?.voice?.channel;
+        if (!voiceChannel) return fail('Not in Voice', reply('noVoice'));
+        const existing = getQueue(message.guildId);
+        if (existing?.current && existing.voiceChannelId && existing.voiceChannelId !== voiceChannel.id) {
+          return fail('Busy', 'I\'m already playing in another voice channel~! Join me there 🎀');
+        }
+        lastTextChannels.set(message.guildId, message.channel.id);
+        const tracks = pl.tracks.map(t => ({ ...t, requester: message.author.username, requesterId: userId }));
+        if (shuffleFlag) shuffleArray(tracks);
+        const queue = await ensureQueue(message, voiceChannel);
+        const wasIdle = !queue.current;
+        await queue.enqueueMany(tracks);
+        await ok('🎶 Playlist Loaded~!', `**${linkText(pl.name)}** — ${tracks.length} songs${shuffleFlag ? ' (shuffled)' : ''} 🌸`);
+        if (wasIdle && queue.current) await sendPlayerMessage(message.channel, queue, message.guildId);
+        return;
+      }
+
+      case 'remove': {
+        const n = Number.parseInt(rest.at(-1), 10);
+        const name = rest.slice(0, -1).join(' ');
+        if (!Number.isFinite(n) || !name) return fail('How?', `\`${prefix}playlist remove <name> <n>\``);
+        const removed = playlists.removeTrack(userId, name, n);
+        if (!removed) return fail('Not Found', 'Check the playlist name and the song number~');
+        return ok('🗑️ Removed~!', `[${linkText(removed.title)}](${removed.url})`);
+      }
+
+      case 'delete': {
+        if (!playlists.delete(userId, rest.join(' '))) return fail('Not Found', 'You don\'t have a playlist with that name~');
+        return ok('🗑️ Playlist Deleted', 'Gone~ 🌸');
+      }
+
+      default:
+        return message.reply({ embeds: [infoEmbed('🎶 Playlists', playlistHelp(prefix))] });
+    }
+  } catch (err) {
+    if (err instanceof PlaylistError) return fail('Playlist', err.message);
+    throw err;
+  }
+}
+
 // ── Ajustes del servidor: !prefix, !dj, !voteskip ─────────────────────────────
 
 const ADMIN_ONLY = errorEmbed('Admins Only', 'You need the **Manage Server** permission for that~! 🛡️');
@@ -650,6 +863,9 @@ function helpLines(page, p) {
       c('seek <1:30 | 90 | +15 | -10>', 'jump in the song'),
       c('replay', 'restart the song'),
       c('loop', 'loop the current song'),
+      c('filter [name | off]', 'audio filters: bassboost, nightcore, vaporwave, 8d...'),
+      c('autoplay [on | off]', 'keep playing similar songs when the queue ends'),
+      c('lyrics [song]', 'lyrics of the current song (or another)'),
     ];
     case 'queue': return [
       c('queue', 'show the queue'),
@@ -657,6 +873,8 @@ function helpLines(page, p) {
       c('remove <n>', 'remove song #n'),
       c('move <from> <to>', 'move a song'),
       c('clear', 'empty the queue (the current song keeps playing)'),
+      c('restore', 'bring back the queue from before a restart'),
+      c('playlist list | show | save | add | load | remove | delete', 'your own playlists'),
     ];
     case 'games': return [
       c('freegames', 'free games on Epic, Steam & more'),
@@ -714,5 +932,6 @@ async function handleHelpButton(interaction) {
 module.exports = {
   play, skip, forceSkip, stop, pause, resume, showQueue, loop, shuffle, nowPlaying, help,
   volume, seek, replay, remove, move, clear, prefixCmd, dj, voteskip,
+  lyrics, filter, autoplay, restoreQueue, startRestoredQueue, playlist,
   handleButton, handleHelpButton, helpEmbed, getQueue, allQueues, getLastTextChannelId,
 };

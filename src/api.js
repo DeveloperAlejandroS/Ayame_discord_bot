@@ -15,6 +15,7 @@
 //   POST /control  { "action": "skip|stop|pause|resume|replay|clear", "guildId"?: "..." }
 //                  { "action": "volume", "value": 0-200 } · { "action": "seek", "seconds": 90 }
 //                  { "action": "remove", "index": 1 } · { "action": "move", "from": 3, "to": 1 }
+//                  { "action": "filter", "name": "nightcore" | null } · { "action": "autoplay", "enabled": true }
 //   GET  /events   Server-Sent Events: hello, track, queue, idle, skip, state, log
 
 const http   = require('http');
@@ -22,7 +23,7 @@ const crypto = require('crypto');
 const fs     = require('fs');
 
 const MAX_BODY = 16 * 1024;
-const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume', 'volume', 'seek', 'replay', 'remove', 'move', 'clear']);
+const ACTIONS  = new Set(['skip', 'stop', 'pause', 'resume', 'volume', 'seek', 'replay', 'remove', 'move', 'clear', 'filter', 'autoplay']);
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }

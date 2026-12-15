@@ -99,6 +99,36 @@ async function searchTracks(query, limit = 5, timeoutMs = 2500) {
   return lines.map(lineToTrack).filter(Boolean);
 }
 
+// ── Autoplay ─────────────────────────────────────────────────────────────────
+
+function videoId(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.endsWith('youtu.be')) return u.pathname.slice(1) || null;
+    return u.searchParams.get('v');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Canción parecida a `seed` usando el Mix automático de YouTube (RD<id>).
+ * Evita las URLs de `history`.
+ */
+async function resolveRelated(seed, history = []) {
+  const id = videoId(seed?.url);
+  if (!id) return null;
+  const lines = await runYtdlp([
+    '--flat-playlist', '--no-warnings',
+    '--playlist-items', '2-15',
+    '--print', PRINT_FMT,
+    '--', `https://www.youtube.com/watch?v=${id}&list=RD${id}`,
+  ], 30_000);
+  const seen = new Set(history.map(videoId).filter(Boolean));
+  seen.add(id);
+  return lines.map(lineToTrack).filter(Boolean).find(t => !seen.has(videoId(t.url))) ?? null;
+}
+
 // ── Playlist ──────────────────────────────────────────────────────────────────
 
 const PLAYLIST_FMT = PRINT_FMT + '\t%(playlist_title)s';
@@ -200,6 +230,8 @@ function extractShuffleFlag(args) {
 module.exports = {
   resolveTrack,
   searchTracks,
+  resolveRelated,
+  videoId,
   YT_URL_REGEX,
   resolvePlaylistLazy,
   isPlaylistUrl,
