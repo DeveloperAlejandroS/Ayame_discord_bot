@@ -23,3 +23,24 @@ test('parseFfmpegVersion', () => {
   assert.equal(parseFfmpegVersion('bash: ffmpeg: command not found'), null);
   assert.equal(parseFfmpegVersion(''), null);
 });
+
+test('sumFor: saca el hash del zip de SHA2-256SUMS', () => {
+  const { sumFor } = require('../src/ytdlpUpdater');
+  const h = 'a'.repeat(64);
+  const sums = `${'b'.repeat(64)}  yt-dlp.exe\n${h}  yt-dlp_win.zip\n`;
+  assert.equal(sumFor(sums, 'yt-dlp_win.zip'), h);
+  assert.equal(sumFor(sums, 'yt-dlp_x86.exe'), null);
+});
+
+test('isFolderBuild: solo si hay _internal junto al exe', () => {
+  const fs = require('fs'), os = require('os'), path = require('path');
+  const { isFolderBuild } = require('../src/ytdlpUpdater');
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ytf-'));
+  const exe = path.join(d, 'yt-dlp.exe');
+  fs.writeFileSync(exe, '');
+  assert.equal(isFolderBuild(exe), false);
+  fs.mkdirSync(path.join(d, '_internal'));
+  assert.equal(isFolderBuild(exe), process.platform === 'win32');
+  assert.equal(isFolderBuild(null), false);
+  fs.rmSync(d, { recursive: true, force: true });
+});

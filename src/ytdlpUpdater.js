@@ -92,10 +92,116 @@ async function smokeTest(bin, url = TEST_VIDEO) {
   return code === 0;
 }
 
+// ── Versión "carpeta" (yt-dlp_win.zip) ───────────────────────────────────────
+// En Windows, el yt-dlp.exe de un solo archivo tarda ~1,7 s en arrancar en cada
+// llamada (se descomprime entero); la versión carpeta (yt-dlp.exe + _internal)
+// arranca en ~0,4 s. Pero `yt-dlp -U` no sabe actualizarla: cambia el .exe por el
+// de un solo archivo. Así que esa versión se actualiza aquí: se baja el zip
+// oficial, se comprueba su SHA-256 y se cambia la carpeta entera.
+
+const RELEASE_REPOS = {
+  stable: 'yt-dlp/yt-dlp',
+  nightly: 'yt-dlp/yt-dlp-nightly-builds',
+  master: 'yt-dlp/yt-dlp-master-builds',
+};
+const FOLDER_ZIP = 'yt-dlp_win.zip';
+
+/** ¿Es la versión carpeta (hay un _internal junto al .exe)? */
+function isFolderBuild(real) {
+  return !!real && process.platform === 'win32' && fs.existsSync(path.join(path.dirname(real), '_internal'));
+}
+
+/** Busca el hash de un archivo en un SHA2-256SUMS ("<hash>  <archivo>"). */
+function sumFor(sums, name) {
+  for (const line of String(sums ?? '').split(/\r?\n/)) {
+    const m = /^([0-9a-f]{64})\s+\*?(.+)$/i.exec(line.trim());
+    if (m && m[2].trim() === name) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+async function fetchOk(url, as = 'text') {
+  const res = await fetch(url, { headers: { 'User-Agent': 'ayame-bot' }, signal: AbortSignal.timeout(120_000) });
+  if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
+  return as === 'json' ? res.json() : as === 'buffer' ? Buffer.from(await res.arrayBuffer()) : res.text();
+}
+
+function expandZip(zip, dest) {
+  return new Promise((resolve, reject) => {
+    const ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`],
+    { windowsHide: true, stdio: 'ignore' });
+    ps.on('error', reject);
+    ps.on('close', code => (code === 0 ? resolve() : reject(new Error(`Expand-Archive salió con ${code}`))));
+  });
+}
+
+async function updateFolderBuild(real, channel, test) {
+  const dir = path.dirname(real);
+  const exe = path.basename(real);
+  const repo = RELEASE_REPOS[channel] ?? RELEASE_REPOS.nightly;
+  const current = await getVersion(real);
+  const { tag_name: tag } = await fetchOk(`https://api.github.com/repos/${repo}/releases/latest`, 'json');
+  if (!tag) throw new Error('GitHub no dio la última versión');
+  if (current && current === tag) return { status: 'current', message: `yt-dlp ${current} (${channel}) está al día` };
+
+  const base = `https://github.com/${repo}/releases/download/${tag}`;
+  const [zip, sums] = await Promise.all([fetchOk(`${base}/${FOLDER_ZIP}`, 'buffer'), fetchOk(`${base}/SHA2-256SUMS`)]);
+  const want = sumFor(sums, FOLDER_ZIP);
+  const got = require('crypto').createHash('sha256').update(zip).digest('hex');
+  if (!want || want !== got) throw new Error('el SHA-256 del zip no coincide; no lo instalo');
+
+  const work = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ayame-ytdlp-'));
+  const fresh = dir + '.new';
+  const prev = dir + '.prev';
+  try {
+    fs.writeFileSync(path.join(work, FOLDER_ZIP), zip);
+    fs.rmSync(fresh, { recursive: true, force: true });
+    await expandZip(path.join(work, FOLDER_ZIP), fresh);
+    if (!(await getVersion(path.join(fresh, exe)))) throw new Error('la versión nueva no arranca');
+    fs.rmSync(prev, { recursive: true, force: true });
+    try {
+      fs.renameSync(dir, prev);
+    } catch (err) {
+      // Windows no deja mover la carpeta si hay un yt-dlp en marcha: se reintenta luego.
+      throw new Error(`yt-dlp está en uso, lo actualizo más tarde (${err.code ?? err.message})`);
+    }
+    fs.renameSync(fresh, dir);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(fresh, { recursive: true, force: true });
+  }
+
+  const result = { status: 'updated', message: `yt-dlp ${current ?? '?'} → ${tag} (${channel}, versión carpeta)` };
+  if (test && !(await smokeTest(real)) && (await smokeTest(path.join(prev, exe)))) {
+    try {
+      fs.renameSync(dir, dir + '.broken-' + Date.now());
+      fs.renameSync(prev, dir);
+      result.status = 'rolledback';
+      result.message = 'la versión nueva no podía reproducir YouTube; vuelvo a la anterior';
+      console.warn(`[yt-dlp] ⚠️ ${result.message}`);
+    } catch (err) {
+      console.warn('[yt-dlp] No pude volver a la versión anterior:', err.message);
+    }
+  }
+  return result;
+}
+
 function updateYtdlp(bin, { channel = config.ytdlp.channel, test = true } = {}) {
   updating ??= (async () => {
     console.log(`[yt-dlp] Buscando actualización (${channel})...`);
     const real = resolveBinary(bin ?? YTDLP);
+    if (isFolderBuild(real)) {
+      let result;
+      try {
+        result = await updateFolderBuild(real, channel, test);
+      } catch (err) {
+        result = { status: 'error', message: err.message };
+      }
+      const log = result.status === 'error' ? console.warn : console.log;
+      log(`[yt-dlp] ${result.status === 'updated' ? 'Actualizado' : result.status === 'current' ? 'Al día' : 'Sin actualizar'}: ${result.message}`);
+      return result;
+    }
     const backup = real ? backupPath(real) : null;
     if (real) {
       try { fs.copyFileSync(real, backup); } catch (err) { console.debug('[yt-dlp] Sin copia de seguridad:', err.message); }
@@ -163,4 +269,4 @@ function startAutoUpdate({ everyHours = 24, isBusy = () => false, onDone = () =>
   return () => clearTimeout(timer);
 }
 
-module.exports = { getVersion, updateYtdlp, isUpdating, startAutoUpdate, parseUpdateOutput, repair, resolveBinary, backupPath, smokeTest };
+module.exports = { getVersion, updateYtdlp, isUpdating, startAutoUpdate, parseUpdateOutput, repair, resolveBinary, backupPath, smokeTest, isFolderBuild, sumFor };
