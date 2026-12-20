@@ -46,7 +46,37 @@ console.log('[yt-dlp] Usando:', YTDLP);
 
 // En Windows, yt-dlp escribe con la página de códigos del sistema cuando su
 // salida va a una tubería, y los títulos con japonés, emojis, etc. se pierden.
-const YTDLP_BASE_ARGS = ['--encoding', 'utf-8'];
+const YTDLP_BASE_ARGS = ['--encoding', 'utf-8', ...cookieArgs()];
+
+/**
+ * Cookies de YouTube para cuando marca la IP y pide "confirmar que no eres un
+ * bot". Orden: YTDLP_COOKIES (ruta a un cookies.txt en formato Netscape) →
+ * cookies.txt en la carpeta del bot → YTDLP_COOKIES_FROM_BROWSER (p. ej.
+ * firefox; Chrome/Edge en Windows cifran las cookies y yt-dlp no las lee).
+ * @param {NodeJS.ProcessEnv} env
+ * @returns {string[]}
+ */
+function cookieArgs(env = process.env, exists = fs.existsSync) {
+  const file = env.YTDLP_COOKIES?.trim();
+  if (file) {
+    if (exists(file)) {
+      console.log('[yt-dlp] Cookies:', file);
+      return ['--cookies', file];
+    }
+    console.error(`[yt-dlp] ⚠️ YTDLP_COOKIES apunta a ${file}, que no existe; sigo sin cookies.`);
+  }
+  const local = [path.join(process.cwd(), 'cookies.txt'), path.join(__dirname, '..', 'cookies.txt')].find(p => exists(p));
+  if (local) {
+    console.log('[yt-dlp] Cookies:', local);
+    return ['--cookies', local];
+  }
+  const browser = env.YTDLP_COOKIES_FROM_BROWSER?.trim();
+  if (browser) {
+    console.log('[yt-dlp] Cookies del navegador:', browser);
+    return ['--cookies-from-browser', browser];
+  }
+  return [];
+}
 
 /**
  * Mata un proceso de yt-dlp. En Windows yt-dlp.exe es un lanzador que abre otro
@@ -60,4 +90,4 @@ function killYtdlp(proc) {
     .on('error', () => proc.kill('SIGKILL'));
 }
 
-module.exports = { YTDLP, YTDLP_BASE_ARGS, killYtdlp };
+module.exports = { YTDLP, YTDLP_BASE_ARGS, killYtdlp, cookieArgs };

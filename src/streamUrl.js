@@ -106,7 +106,7 @@ function failureReason(raw) {
   if (/yt-dlp not found|yt-dlp no está instalado/i.test(text)) return 'yt-dlp no está instalado';
   if (/ffmpeg no está instalado/i.test(text)) return 'ffmpeg no está instalado';
   if (/sign in to confirm your age/i.test(text)) return 'tiene restricción de edad';
-  if (/sign in to confirm you.re not a bot/i.test(text)) return 'YouTube pide confirmar que no eres un bot (revisa yt-dlp o las cookies)';
+  if (/sign in to confirm you.re not a bot/i.test(text)) return 'YouTube pide confirmar que no eres un bot (pon un cookies.txt de YouTube en la carpeta del bot)';
   if (/private video/i.test(text)) return 'el vídeo es privado';
   if (/video (is )?unavailable/i.test(text)) return 'el vídeo no está disponible';
   if (/this live event will begin/i.test(text)) return 'es un directo que aún no ha empezado';

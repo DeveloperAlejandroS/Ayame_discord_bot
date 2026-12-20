@@ -6,6 +6,9 @@ node_modules/
 yt-dlp
 yt-dlp.exe
 
+# Cookies de YouTube (sesión de una cuenta: nunca se suben)
+cookies.txt
+
 # Datos y logs locales del bot
 data/
 logs/
